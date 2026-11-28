@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.3.0
+
+### Features
+
+- Skip preflight checks a pre-push hook already passed
+
+
+### Maintenance
+
+- Show the action pinned by tag with a lockfile
+
+- Render the formula alongside release verification
+
 ## v2.2.0
 
 ### Features
