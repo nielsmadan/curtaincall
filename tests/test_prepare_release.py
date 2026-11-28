@@ -1,4 +1,5 @@
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -108,8 +109,9 @@ def test_self_policy_targets_existing_release_commands() -> None:
         assert re.search(rf"^{re.escape(name)}[: ]", justfile, re.MULTILINE)
     assert "\n    @LEFTHOOK=0 uv run --locked curtains {{args}}\n" in justfile
     lefthook = (ROOT / "lefthook.yml").read_text()
-    for line in ("run: just check-static", "run: just coverage", "piped: true"):
-        assert f"{line}\n" in lefthook
+    assert "piped: true\n" in lefthook
+    wrapped = re.findall(r"run: uv run --locked curtains run -- (.+)", lefthook)
+    assert [tuple(shlex.split(command)) for command in wrapped] == list(config.preflight)
     assert "git-cliff@2.13.1" in justfile
     assert (ROOT / "cliff.toml").is_file()
 

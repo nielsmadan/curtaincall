@@ -97,6 +97,12 @@ def run_process(
     )
 
 
+def run_streaming(root: Path, argv: Command, environment: Mapping[str, str]) -> int:
+    return _spawn(
+        root, argv, environment, capture=False, input_data=None, display=shlex.join(argv)
+    ).code
+
+
 def run_command(
     root: Path,
     argv: Command,

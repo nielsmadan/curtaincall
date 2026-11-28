@@ -1,4 +1,5 @@
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -82,9 +83,10 @@ def test_policy_dimensions_with_synthetic_tools(
     release(
         repository,
         config,
-        ReleaseRequest(version=None, dry_run=False, yes=True, keep_pins=False),
+        ReleaseRequest(version=None, dry_run=False, yes=True, keep_pins=False, recheck=False),
         git_environment,
         prompt=None,
+        clock=time.time,
     )
     tag = config.tag_prefix + expected
     prepared = git_command(repository, ("rev-parse", "HEAD"), git_environment).strip()

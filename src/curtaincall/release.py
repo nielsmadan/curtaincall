@@ -14,6 +14,7 @@ from curtaincall.git import (
     PEELED,
     TAG_REFS,
     branch_ref,
+    changed_paths,
     git_command,
     head_commit,
     object_type,
@@ -22,6 +23,7 @@ from curtaincall.git import (
 from curtaincall.inspection import inspect_repository, inspect_snapshot
 from curtaincall.leftovers import collect_leftovers, describe_leftovers
 from curtaincall.models import (
+    Clock,
     PinUpdate,
     Proposal,
     RefSnapshot,
@@ -32,6 +34,7 @@ from curtaincall.models import (
     Version,
 )
 from curtaincall.pins import pending_updates, pin_message, pin_stage
+from curtaincall.preflight import Preflight
 from curtaincall.process import run_command
 from curtaincall.stages import prepare
 from curtaincall.versions import (
@@ -131,6 +134,11 @@ def _require_signing(root: Path, environment: Mapping[str, str]) -> None:
 
 
 _KEEP_PINS: Final = "To release without updating pins, run curtains with --keep-pins."
+_DEFERRED_PREFLIGHT: Final = "Preflight: runs after the pin updates"
+_DISCARD_PINS: Final = (
+    "To release without updating pins, discard the preparation changes and run "
+    "curtains with --keep-pins."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +264,7 @@ def _push(
             root,
             (
                 "push",
+                "--no-verify",
                 "--atomic",
                 "--no-follow-tags",
                 "--recurse-submodules=no",
@@ -273,6 +282,23 @@ def _push(
         ) from error
 
 
+def _preflight_after_pins(preflight: Preflight) -> None:
+    head = head_commit(preflight.root, preflight.environment)
+    try:
+        preflight.run(preflight.decide())
+    except ReleaseError as error:
+        raise ReleaseError(
+            f"Preflight failed after the pin updates: {error}\n{_DISCARD_PINS}"
+        ) from error
+    if head_commit(preflight.root, preflight.environment) != head or changed_paths(
+        preflight.root, preflight.environment
+    ):
+        raise ReleaseError(
+            "Preflight changed the repository after the pin updates; inspect local artifacts.\n"
+            f"{_DISCARD_PINS}"
+        )
+
+
 def _update_pin(
     root: Path,
     config: ReleaseConfig,
@@ -286,8 +312,7 @@ def _update_pin(
     except ReleaseError as error:
         raise ReleaseError(
             f"Updating {update.pin.name} to {format_version(update.latest)} failed: {error}\n"
-            "To release without updating pins, discard the preparation changes and run "
-            "curtains with --keep-pins."
+            f"{_DISCARD_PINS}"
         ) from error
 
 
@@ -296,13 +321,12 @@ def _prepare_and_tag(
     config: ReleaseConfig,
     reviewed: RepositorySnapshot,
     version: Version,
-    updates: tuple[PinUpdate, ...],
     environment: Mapping[str, str],
+    before_stages: Callable[[], None],
 ) -> _Prepared:
     tag = release_tag(config, version)
     try:
-        for update in updates:
-            _update_pin(root, config, update, version, environment)
+        before_stages()
         prepare(root, config, version, sys.executable, environment)
         prepared = head_commit(root, environment)
         _require_reviewed(reviewed, inspect_snapshot(root, config, environment), prepared)
@@ -350,6 +374,7 @@ def release(
     environment: Mapping[str, str],
     *,
     prompt: Prompt | None,
+    clock: Clock,
 ) -> None:
     if not request.dry_run and not request.yes and prompt is None:
         raise ReleaseError(
@@ -377,18 +402,26 @@ def release(
         pending_messages=pins.messages,
     )
     _preview(config, reviewed, proposal, pins)
+    preflight = Preflight(root, config.preflight, request.recheck, environment, clock)
+    deferred = bool(pins.updates and config.preflight)
     if request.dry_run:
+        if deferred:
+            print(_DEFERRED_PREFLIGHT)
+        else:
+            preflight.describe(preflight.decide())
         print("Dry run: checks, preparation, tagging and publication skipped.")
         return
     if request.yes and proposal.version is None:
         raise NothingToRelease(
             "No automatic release; supply a version override to release these changes."
         )
-    for command in config.preflight:
-        print(f"Checking: {shlex.join(command)}", flush=True)
-        run_command(root, command, environment, capture=False)
-    if config.preflight:
-        _preview(config, reviewed, proposal, pins)
+    if deferred:
+        print(_DEFERRED_PREFLIGHT)
+    else:
+        plan = preflight.decide()
+        preflight.run(plan)
+        if plan.checks_any:
+            _preview(config, reviewed, proposal, pins)
     version = (
         proposal.version
         if request.yes or prompt is None
@@ -398,7 +431,16 @@ def release(
         return
     snapshot = reviewed.snapshot
     _require_reviewed(snapshot, inspect_snapshot(root, config, environment), snapshot.head)
-    prepared = _prepare_and_tag(root, config, snapshot, version, pins.updates, environment)
+
+    def update_pins_then_check() -> None:
+        for update in pins.updates:
+            _update_pin(root, config, update, version, environment)
+        if deferred:
+            _preflight_after_pins(preflight)
+
+    prepared = _prepare_and_tag(
+        root, config, snapshot, version, environment, update_pins_then_check
+    )
     tag = release_tag(config, version)
     _push(
         root,

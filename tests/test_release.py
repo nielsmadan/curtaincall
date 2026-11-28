@@ -1,6 +1,9 @@
 import os
+import shlex
+import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -61,9 +64,10 @@ def run_release(  # noqa: PLR0913
     release(
         root,
         config,
-        ReleaseRequest(version=version, dry_run=dry_run, yes=yes, keep_pins=False),
+        ReleaseRequest(version=version, dry_run=dry_run, yes=yes, keep_pins=False, recheck=False),
         environment,
         prompt=prompt,
+        clock=time.time,
     )
 
 
@@ -787,22 +791,28 @@ def test_prepare_preserves_literal_filename(
 def test_explicit_destination_and_object_refspecs(
     repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
 ) -> None:
-    record = repository.parent / "push-input"
-    hook(
-        repository,
-        "pre-push",
-        f"from pathlib import Path\nimport sys\nPath({str(record)!r}).write_text('\\n'.join(sys.argv[1:]) + '\\n' + sys.stdin.read())",
+    record = repository.parent / "push-argv"
+    shims = repository.parent / "shims"
+    shims.mkdir()
+    real_git = shutil.which("git", path=git_environment.get("PATH"))
+    assert real_git is not None
+    executable(
+        shims / "git",
+        "#!/bin/sh\n"
+        'for argument in "$@"; do [ "$argument" = push ] && '
+        f'printf "%s\\n" "$@" > {shlex.quote(str(record))}; done\n'
+        f'exec {shlex.quote(real_git)} "$@"\n',
     )
-    run_release(repository, replace(config, stages=(stage(),)), git_environment)
-    lines = record.read_text().splitlines()
-    destination = str(repository.parent / "remote.git")
-    assert lines[:2] == [destination, destination]
+    environment = {**git_environment, "PATH": f"{shims}{os.pathsep}{git_environment['PATH']}"}
+    run_release(repository, replace(config, stages=(stage(),)), environment)
+    pushed = record.read_text().splitlines()
     head = git(repository, git_environment, "rev-parse", "HEAD")
     tag = git(repository, git_environment, "rev-parse", "refs/tags/v0.1.0")
-    assert {tuple(line.split()[:3]) for line in lines[2:]} == {
-        (head, head, "refs/heads/main"),
-        (tag, tag, "refs/tags/v0.1.0"),
-    }
+    assert pushed[pushed.index("--") + 1 :] == [
+        str(repository.parent / "remote.git"),
+        f"{head}:refs/heads/main",
+        f"{tag}:refs/tags/v0.1.0",
+    ]
 
 
 def test_recursive_submodule_push_is_disabled(

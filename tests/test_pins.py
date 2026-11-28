@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import sys
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
@@ -466,9 +467,12 @@ class Project:
         run_release(
             self.root,
             load_config(self.root / "scripts/release.json"),
-            ReleaseRequest(version=None, dry_run=dry_run, yes=True, keep_pins=keep_pins),
+            ReleaseRequest(
+                version=None, dry_run=dry_run, yes=True, keep_pins=keep_pins, recheck=False
+            ),
             self.environment,
             prompt=None,
+            clock=time.time,
         )
 
     def remote_log(self) -> list[str]:
@@ -587,6 +591,92 @@ def test_failed_pin_follow_up_leaves_the_update_for_review(project: Project) -> 
         "Branch main is unchanged; uncommitted changes: 'install.sh', 'scripts/pins.json'."
     )
     assert project.setup.stored()["version"] == "1.1.0"
+    assert project.remote_refs() == refs
+
+
+def preflight_policy(project: Project, code: str) -> None:
+    write_policy(
+        project.root, pins=["tool"], stages=STAGES, preflight=[[sys.executable, "-c", code]]
+    )
+    project.commit_all("chore: add preflight")
+
+
+def test_release_runs_preflight_on_the_pinned_tree(
+    project: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen = project.root.parent / "seen"
+    preflight_policy(
+        project,
+        "import pathlib, subprocess; "
+        "subject = subprocess.run(['git', 'log', '-1', '--format=%s'], capture_output=True, "
+        "text=True, check=True).stdout; "
+        f"pathlib.Path({str(seen)!r}).write_text(subject + open('install.sh').read())",
+    )
+    capsys.readouterr()
+    project.release()
+    assert seen.read_text() == "fix: update tool to 1.1.0\nTOOL=v1.1.0\n"
+    output = capsys.readouterr().out
+    assert output.index("Preflight: runs after the pin updates") < output.index("Checking: ")
+    assert project.remote_log()[:2] == ["chore: release 0.1.1", "fix: update tool to 1.1.0"]
+
+
+def test_dry_run_says_preflight_waits_for_the_pin_updates(
+    project: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preflight_policy(project, "pass")
+    capsys.readouterr()
+    project.release(dry_run=True)
+    assert "Preflight: runs after the pin updates\n" in capsys.readouterr().out
+
+
+def test_keep_pins_runs_preflight_before_confirmation(
+    project: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    preflight_policy(project, "pass")
+    (project.root / "tracked.txt").write_text("fix\n")
+    project.commit_all("fix: change")
+    capsys.readouterr()
+    project.release(keep_pins=True)
+    output = capsys.readouterr().out
+    assert output.count("Changes: 0 feature(s), 1 fix(es), 0 breaking change(s)") == 2
+    assert output.index("Checking: ") < output.rindex("Changes: ")
+
+
+def test_preflight_failure_after_pin_updates_keeps_the_pin_commit(project: Project) -> None:
+    preflight_policy(project, "raise SystemExit(5)")
+    refs = project.remote_refs()
+    with pytest.raises(ReleaseError) as raised:
+        project.release()
+    message = str(raised.value)
+    assert message.startswith("Preflight failed after the pin updates: ")
+    assert "failed (5)\n" in message
+    assert "discard the preparation changes and run curtains with --keep-pins." in message
+    assert "Curtains did not push the release. " in message
+    assert project.git("log", "-1", "--format=%s") == "fix: update tool to 1.1.0"
+    assert project.remote_refs() == refs
+
+
+def test_preflight_changing_the_pinned_tree_stops_the_release(project: Project) -> None:
+    preflight_policy(project, "open('install.sh', 'a').write('# edited\\n')")
+    with pytest.raises(ReleaseError) as raised:
+        project.release()
+    message = str(raised.value)
+    assert message.startswith(
+        "Preflight changed the repository after the pin updates; inspect local artifacts.\n"
+    )
+    assert "discard the preparation changes and run curtains with --keep-pins." in message
+
+
+def test_preflight_committing_after_pin_updates_stops_the_release(project: Project) -> None:
+    preflight_policy(
+        project,
+        "import subprocess; subprocess.run(['git', 'commit', '--allow-empty', '-m', 'x'], check=True)",
+    )
+    refs = project.remote_refs()
+    with pytest.raises(
+        ReleaseError, match="Preflight changed the repository after the pin updates"
+    ):
+        project.release()
     assert project.remote_refs() == refs
 
 
@@ -758,9 +848,10 @@ def test_interactive_override_keeps_counting_the_pin_update(
     run_release(
         project.root,
         load_config(project.root / "scripts/release.json"),
-        ReleaseRequest(version=None, dry_run=False, yes=False, keep_pins=False),
+        ReleaseRequest(version=None, dry_run=False, yes=False, keep_pins=False, recheck=False),
         project.environment,
         prompt=lambda _: next(answers),
+        clock=time.time,
     )
     output = capsys.readouterr().out
     expected = "Changes: 0 feature(s), 1 fix(es) (1 from pin updates), 0 breaking change(s)"

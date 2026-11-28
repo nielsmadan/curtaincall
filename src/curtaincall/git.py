@@ -113,6 +113,12 @@ def remote_tag_lines(root: Path, tag: str, environment: Mapping[str, str]) -> li
     return result.stdout.splitlines()
 
 
+def worktree_root(start: Path, environment: Mapping[str, str]) -> Path:
+    return Path(
+        git_command(start, ("rev-parse", "--show-toplevel"), environment).removesuffix("\n")
+    ).resolve()
+
+
 def resolve_location(
     directory: Path,
     config_path: Path | None,
@@ -123,9 +129,7 @@ def resolve_location(
 ) -> Location:
     try:
         start = directory.resolve()
-        root = Path(
-            git_command(start, ("rev-parse", "--show-toplevel"), environment).removesuffix("\n")
-        ).resolve()
+        root = worktree_root(start, environment)
         selected = (start / config_path if config_path is not None else root / default).resolve()
     except (OSError, RuntimeError) as error:
         raise ReleaseError(f"Cannot resolve release location: {error}") from error

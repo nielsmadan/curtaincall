@@ -8,6 +8,7 @@ It's an internal tool. I built it to replace the one-off release scripts I had i
 
 - **Proposes the version.** It reads [Conventional Commits](https://www.conventionalcommits.org/) since the last release tag. `feat` bumps minor, `fix` and `perf` bump patch, and breaking changes bump major. You can override with `patch`, `minor`, `major` or an exact version.
 - **Runs your release steps in order.** Preflight checks run first. Then come preparation stages: version bumps, lockfile updates, changelog generation, anything a command can do. Each stage declares which files it may change and becomes its own commit.
+- **Doesn't repeat checks.** Wrap your pre-push checks in `curtains run --` and the release skips any preflight command that already passed for the same tree in the last 4 hours ([how it works](docs/release.md#skipping-checks-that-already-passed)).
 - **Fails closed.** It refuses to start without a clean worktree on the release branch, or when local and remote release tags disagree. `--dry-run` is strictly read-only, and nothing reaches the remote unless every step succeeds.
 - **Publishes atomically.** It pushes the branch and the annotated (optionally signed) tag together, or not at all.
 - **Hands off to CI.** `curtains ci` validates the pushed tag, finds the previous tag for release notes, and creates or completes the GitHub release with assets. Re-running a failed workflow is safe.

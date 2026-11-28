@@ -1,8 +1,10 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 type Command = tuple[str, ...]
+type Clock = Callable[[], float]
 type Version = tuple[int, ...]
 type VersionParts = Literal[2, 3]
 type BumpKind = Literal["major", "minor", "patch"]
@@ -87,6 +89,7 @@ class ReleaseRequest:
     dry_run: bool
     yes: bool
     keep_pins: bool
+    recheck: bool
 
 
 @dataclass(frozen=True, slots=True)

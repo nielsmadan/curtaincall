@@ -21,7 +21,7 @@ Required-tool lookup uses the same root as command execution: relative `PATH` en
 | `tag_prefix` | Nonempty prefix; `v`. Prefix + initial version must form a valid tag ref. |
 | `history_paths` | Paths whose commits count toward the next version, literal path array; `[]` means whole repository. Unrelated to a stage's `files` allowlist. |
 | `tools` | Executables required for a real run; `[]`. Slash-containing names resolve from root. |
-| `preflight` | Preflight argv arrays; `[]`. Run once before confirmation. Unrelated to a stage's `checks`, which run after that stage's commands. |
+| `preflight` | Preflight argv arrays; `[]`. Run once before confirmation, or after the pin stages when a pin update is pending. A command that [`curtains run`](release.md#skipping-checks-that-already-passed) recorded as passed for the same tree in the last 4 hours is skipped. Unrelated to a stage's `checks`, which run after that stage's commands. |
 | `stages` | Sequential preparation stages; `[]` means tag only. |
 | `pins` | Names of pins in `scripts/pins.json` that every release updates first; `[]`. See [pins in a release](release.md#pins-in-a-release). |
 | `suggest` | Optional single argv array returning a canonical version, optionally prefixed. |

@@ -3,6 +3,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from curtaincall.ledger import Pass, ledger_path, read_passes
+
 
 def git(root: Path, environment: dict[str, str], *argv: str) -> str:
     result = subprocess.run(
@@ -48,3 +50,7 @@ def executable(path: Path, content: str) -> Path:
     path.write_text(content)
     path.chmod(0o755)
     return path
+
+
+def passes(root: Path, environment: dict[str, str]) -> tuple[Pass, ...]:
+    return read_passes(ledger_path(root, environment))

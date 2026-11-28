@@ -1,11 +1,12 @@
 import argparse
 import os
 import sys
+import time
 from collections.abc import Sequence
 from importlib.metadata import version
 from typing import Final
 
-from curtaincall import ci, pins
+from curtaincall import ci, pins, run
 from curtaincall.arguments import add_location_arguments
 from curtaincall.config import load_config
 from curtaincall.errors import NothingToRelease, ReleaseCancelled, ReleaseError
@@ -42,15 +43,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return ci.main(ci_arguments)
     if arguments[:1] == ["pins"]:
         return pins.main(arguments[1:])
+    if arguments[:1] == ["run"]:
+        return run.main(arguments[1:])
     parser = argparse.ArgumentParser(
         prog="curtains",
         usage=(
             "%(prog)s [options] [patch|minor|major|VERSION]\n"
             "       %(prog)s [--config CONFIG] [--directory DIRECTORY] ci COMMAND ...\n"
-            "       %(prog)s pins COMMAND ..."
+            "       %(prog)s pins COMMAND ...\n"
+            "       %(prog)s run [--] COMMAND ..."
         ),
         description="Prepare, tag and push a Git release.",
-        epilog="CI commands: run 'curtains ci --help'. Pins: run 'curtains pins --help'.",
+        epilog=(
+            "CI commands: run 'curtains ci --help'. Pins: run 'curtains pins --help'. "
+            "Recording passes: run 'curtains run --help'."
+        ),
     )
     parser.add_argument("version", nargs="?", metavar="patch|minor|major|VERSION")
     add_location_arguments(parser)
@@ -64,6 +71,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--keep-pins",
         action="store_true",
         help="Release without checking or updating the policy's pins",
+    )
+    parser.add_argument(
+        "--recheck",
+        action="store_true",
+        help="Run every preflight command, even those recorded as passed for this tree",
     )
     parser.add_argument(
         "--version",
@@ -83,9 +95,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 yes=args.yes,
                 keep_pins=args.keep_pins,
+                recheck=args.recheck,
             ),
             environment,
             prompt=input if sys.stdin.isatty() else None,
+            clock=time.time,
         )
     except NothingToRelease as nothing:
         print(nothing)
