@@ -103,9 +103,8 @@ jobs:
           BUNDLE="$RUNNER_TEMP/release-bundle"
           mkdir -p "$BUNDLE/dist"
           cp dist/* "$BUNDLE/dist/"
-          uvx git-cliff@2.13.1 --config cliff.toml --current --strip all \
-            -o "$BUNDLE/release-notes.md"
-          test -s "$BUNDLE/release-notes.md"
+          curtains ci notes --directory "$GITHUB_WORKSPACE" "$RELEASE_TAG" \
+            > "$BUNDLE/release-notes.md"
           (
             cd "$BUNDLE/dist"
             sha256sum ./*.whl ./*.tar.gz > SHA256SUMS

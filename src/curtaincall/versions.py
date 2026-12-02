@@ -18,7 +18,7 @@ _VERSION_PATTERNS: Final = {
     for parts in (2, 3)
 }
 _ANY_VERSION: Final = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))*")
-_HEADER: Final = re.compile(r"(\w+)(?:\([^\n]*\))?(!)?:.*")
+_HEADER: Final = re.compile(r"(\w+)(?:\([^)\n]*\))?(!)?:(.*)")
 _BREAKING_FOOTER: Final = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
 BUMP_KINDS: Final = frozenset(get_args(BumpKind.__value__))
 _MAJOR_MINOR: Final = 2
@@ -118,6 +118,11 @@ def classify(message: str) -> ChangeCounts:
         fixes=int(match[1] in {"fix", "perf"}),
         breaking=int(bool(match[2] or _BREAKING_FOOTER.search(message))),
     )
+
+
+def description(message: str) -> str:
+    match = _HEADER.fullmatch(message.partition("\n")[0])
+    return "" if match is None else " ".join(match[3].split())
 
 
 def count_changes(messages: Iterable[str]) -> ChangeCounts:

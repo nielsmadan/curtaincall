@@ -80,6 +80,10 @@ def test_config_is_immutable(config: ReleaseConfig) -> None:
         ({"pins": "tool"}, "pins: expected an array"),
         ({"pins": ["tool", "Tool"]}, r"policy.pins\[1\]: pin names use lowercase"),
         ({"pins": ["tool", "x", "tool"]}, "policy.pins: duplicate pin names: tool$"),
+        ({"changelog": ""}, r"^policy\.changelog: expected a nonempty string"),
+        ({"changelog": ["CHANGELOG.md"]}, r"^policy\.changelog: expected a nonempty string"),
+        ({"changelog": "../CHANGELOG.md"}, "changelog: expected a literal"),
+        ({"changelog": "CHANGELOG.md"}, "changelog: requires a stage; the first stage commits"),
     ],
 )
 def test_invalid_fields(tmp_path: Path, extra: dict[str, object], context: str) -> None:
@@ -220,6 +224,8 @@ def test_paths_resolve_inside_root(tmp_path: Path, config: ReleaseConfig) -> Non
     (root / "outside").symlink_to(tmp_path)
     with pytest.raises(ReleaseError, match="outside"):
         validate_paths(root, replace(config, history_paths=("outside/data",)))
+    with pytest.raises(ReleaseError, match="outside"):
+        validate_paths(root, replace(config, changelog="outside/CHANGELOG.md"))
     (root / "metadata").symlink_to(root / ".git")
     with pytest.raises(ReleaseError, match=r"\.git"):
         validate_paths(root, replace(config, history_paths=("metadata/config",)))
@@ -257,6 +263,102 @@ def test_tag_policy_reads_only_tag_and_publication_fields(tmp_path: Path) -> Non
         "o/n",
     )
     assert policy.stages == ()
+
+
+STAGE = {"files": ["version.txt"], "commands": [["bump"]], "message": "chore: release"}
+
+
+def test_changelog_joins_the_first_stage(tmp_path: Path) -> None:
+    path = tmp_path / "release.json"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "X",
+                "initial_version": "0.1.0",
+                "changelog": "docs/CHANGELOG.md",
+                "stages": [STAGE, STAGE],
+            }
+        )
+    )
+    config = load_config(path)
+    assert config.changelog == "docs/CHANGELOG.md"
+    assert [stage.files for stage in config.stages] == [
+        ("version.txt", "docs/CHANGELOG.md"),
+        ("version.txt",),
+    ]
+
+
+def test_changelog_already_in_the_first_stage_is_listed_once(tmp_path: Path) -> None:
+    path = tmp_path / "release.json"
+    stage = {**STAGE, "files": ["CHANGELOG.md", "version.txt"]}
+    path.write_text(
+        json.dumps(
+            {
+                "name": "X",
+                "initial_version": "0.1.0",
+                "changelog": "CHANGELOG.md",
+                "stages": [stage],
+            }
+        )
+    )
+    assert load_config(path).stages[0].files == ("CHANGELOG.md", "version.txt")
+
+
+@pytest.mark.parametrize("later", [["CHANGELOG.md"], ["docs"]])
+def test_changelog_covered_only_by_a_later_stage_is_refused(
+    tmp_path: Path, later: list[str]
+) -> None:
+    path = tmp_path / "release.json"
+    path.write_text(
+        json.dumps(
+            {
+                "name": "X",
+                "initial_version": "0.1.0",
+                "changelog": "docs/CHANGELOG.md" if later == ["docs"] else "CHANGELOG.md",
+                "stages": [STAGE, {**STAGE, "files": later}],
+            }
+        )
+    )
+    with pytest.raises(
+        ReleaseError,
+        match=r"^policy\.changelog: policy\.stages\[1\]\.files covers .*CHANGELOG\.md, but the "
+        r"first stage commits the changelog; list it in policy\.stages\[0\]\.files instead$",
+    ):
+        load_config(path)
+
+
+def test_changelog_under_a_first_stage_directory_is_accepted(tmp_path: Path) -> None:
+    path = tmp_path / "release.json"
+    first = {**STAGE, "files": ["docs"]}
+    path.write_text(
+        json.dumps(
+            {
+                "name": "X",
+                "initial_version": "0.1.0",
+                "changelog": "docs/CHANGELOG.md",
+                "stages": [first, {**STAGE, "files": ["docs/CHANGELOG.md"]}],
+            }
+        )
+    )
+    assert [stage.files for stage in load_config(path).stages] == [
+        ("docs",),
+        ("docs/CHANGELOG.md",),
+    ]
+
+
+def test_tag_policy_reads_the_changelog(tmp_path: Path) -> None:
+    path = tmp_path / "release.json"
+    path.write_text(
+        json.dumps({"name": "X", "initial_version": "0.1.0", "changelog": "python/CHANGELOG.md"})
+    )
+    assert load_tag_policy(path).changelog == "python/CHANGELOG.md"
+
+
+def test_tag_policy_validates_the_changelog_path(tmp_path: Path) -> None:
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps({"name": "X", "initial_version": "0.1.0", "changelog": "/abs"}))
+    with pytest.raises(ReleaseError, match=r"policy\.changelog"):
+        load_tag_policy(path)
 
 
 def test_tag_policy_still_validates_tag_fields(tmp_path: Path) -> None:

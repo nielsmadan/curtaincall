@@ -1,9 +1,10 @@
 import shlex
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
-from curtaincall.config import template_values, validate_paths
+from curtaincall.config import covers, template_values, validate_paths
 from curtaincall.errors import ReleaseError, name_list
 from curtaincall.git import (
     branch_ref,
@@ -27,11 +28,7 @@ def _require_position(root: Path, branch: str, head: str, environment: Mapping[s
 
 
 def _require_allowed(paths: frozenset[str], allowed: tuple[str, ...]) -> None:
-    unexpected = sorted(
-        path
-        for path in paths
-        if not any(path == item or path.startswith(item + "/") for item in allowed)
-    )
+    unexpected = sorted(path for path in paths if not covers(allowed, path))
     if unexpected:
         raise ReleaseError(
             f"Preparation changed undeclared paths: {name_list(map(repr, unexpected))}"
@@ -78,9 +75,9 @@ class _StageRun:
         _require_position(self.root, self.config.branch, head, self.environment)
 
 
-def _run_checked(run: _StageRun, command: Command) -> None:
+def _run_checked(run: _StageRun, step: Callable[[], None]) -> None:
     validate_paths(run.root, run.config)
-    _run_stage_commands(run.root, (command,), run.substitutions, run.environment)
+    step()
     run.require_position(run.revision)
     validate_paths(run.root, run.config)
     _require_allowed(changed_paths(run.root, run.environment), run.stage.files)
@@ -118,10 +115,20 @@ def _commit_stage(run: _StageRun) -> None:
         _verify_commit(run)
 
 
+def _command_step(run: _StageRun, command: Command) -> Callable[[], None]:
+    return partial(_run_stage_commands, run.root, (command,), run.substitutions, run.environment)
+
+
 def prepare(
-    root: Path, config: ReleaseConfig, version: Version, python: str, environment: Mapping[str, str]
+    root: Path,
+    config: ReleaseConfig,
+    version: Version,
+    python: str,
+    environment: Mapping[str, str],
+    *,
+    first_stage_edit: Callable[[], None] | None = None,
 ) -> None:
-    for stage in config.stages:
+    for index, stage in enumerate(config.stages):
         revision = head_commit(root, environment)
         run = _StageRun(
             root,
@@ -131,6 +138,11 @@ def prepare(
             revision,
             environment,
         )
-        for command in (*stage.commands, *stage.checks):
-            _run_checked(run, command)
+        edits = (first_stage_edit,) if index == 0 and first_stage_edit is not None else ()
+        for step in (
+            *(_command_step(run, command) for command in stage.commands),
+            *edits,
+            *(_command_step(run, command) for command in stage.checks),
+        ):
+            _run_checked(run, step)
         _commit_stage(run)

@@ -3,6 +3,7 @@ import shlex
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Final
+from urllib.parse import quote
 
 from curtaincall.errors import ReleaseError
 from curtaincall.models import Command, Location
@@ -187,3 +188,7 @@ def require_origin_repository(root: Path, repository: str, environment: Mapping[
     require_repository(
         git_command(root, ("remote", "get-url", "origin"), environment).strip(), repository
     )
+
+
+def github_url(repository: str) -> str:
+    return f"https://github.com/{quote(repository, safe='/')}"

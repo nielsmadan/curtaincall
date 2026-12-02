@@ -12,6 +12,7 @@ import pytest
 from scripts.prepare_release import prepare_release
 from scripts.release_workflow import project_version
 
+from curtaincall.changelog import extract_section, insert_section, render_section
 from curtaincall.config import load_config
 from curtaincall.git import git_command
 from curtaincall.versions import format_version, release_tag
@@ -90,6 +91,21 @@ def test_scripts_accept_the_self_policy_versions(tmp_path: Path, version: tuple[
     assert project_version(release_tag(config, version), manifest) == text
 
 
+def test_self_changelog_takes_the_next_entry_above_its_latest_release() -> None:
+    config = load_config(ROOT / "scripts/release.json")
+    assert config.changelog is not None
+    text = (ROOT / config.changelog).read_text()
+    heading = re.search(r"^## v?(\d+\.\d+\.\d+)", text, re.MULTILINE)
+    assert heading is not None
+    section = render_section("99.0.0", "2026-12-02", ("feat: next",))
+    updated = insert_section(text, "99.0.0", section, config.changelog)
+    assert updated.startswith(f"# Changelog\n\n{section}\n{heading[0]}")
+    assert extract_section(updated, "99.0.0", config.changelog) == "### Features\n\n- Next\n"
+    assert extract_section(updated, heading[1], config.changelog) == extract_section(
+        text, heading[1], config.changelog
+    )
+
+
 def test_self_policy_targets_existing_release_commands() -> None:
     config = load_config(ROOT / "scripts/release.json")
     assert (config.branch, config.tag_prefix, config.initial_version) == ("main", "v", (1, 0, 0))
@@ -102,18 +118,15 @@ def test_self_policy_targets_existing_release_commands() -> None:
     assert config.stages[0].commands == (
         ("{python}", "scripts/prepare_release.py", "{version}"),
         ("uv", "lock"),
-        ("just", "changelog", "{version}"),
     )
     justfile = (ROOT / "Justfile").read_text()
-    for name in ("check", "check-static", "coverage", "build", "check-package", "changelog"):
+    for name in ("check", "check-static", "coverage", "build", "check-package"):
         assert re.search(rf"^{re.escape(name)}[: ]", justfile, re.MULTILINE)
     assert "\n    @LEFTHOOK=0 uv run --locked curtains {{args}}\n" in justfile
     lefthook = (ROOT / "lefthook.yml").read_text()
     assert "piped: true\n" in lefthook
     wrapped = re.findall(r"run: uv run --locked curtains run -- (.+)", lefthook)
     assert [tuple(shlex.split(command)) for command in wrapped] == list(config.preflight)
-    assert "git-cliff@2.13.1" in justfile
-    assert (ROOT / "cliff.toml").is_file()
 
 
 @pytest.mark.packaging
@@ -146,7 +159,6 @@ def test_self_preparation_builds_selected_version(
     lock = tomllib.loads((package_source / "uv.lock").read_text())
     package = next(item for item in lock["package"] if item["name"] == "curtaincall")
     assert manifest["project"]["version"] == package["version"] == "0.2.0"
-    assert "## v0.2.0" in (package_source / "CHANGELOG.md").read_text()
     wheel = next((package_source / "dist").glob("*.whl"))
     with ZipFile(wheel) as archive:
         name = next(name for name in archive.namelist() if name.endswith(".dist-info/METADATA"))

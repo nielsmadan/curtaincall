@@ -3,12 +3,16 @@ import os
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from urllib.parse import quote
 
 from curtaincall.arguments import add_location_arguments
+from curtaincall.changelog import extract_section
 from curtaincall.config import load_tag_policy
 from curtaincall.errors import ReleaseError
 from curtaincall.git import (
     OBJECT_ID,
+    git_command,
+    github_url,
     is_ancestor,
     is_shallow,
     object_type,
@@ -21,7 +25,7 @@ from curtaincall.git import (
 from curtaincall.models import ReleaseConfig
 from curtaincall.process import command_environment
 from curtaincall.publish import Publication, default_title, publish, read_assets
-from curtaincall.versions import previous_tag, require_release_tag
+from curtaincall.versions import previous_tag, require_release_tag, version_text
 
 
 def _require_full_history(root: Path, environment: Mapping[str, str]) -> None:
@@ -103,6 +107,34 @@ def _find_previous_tag(
     return previous_tag(config, tag, tag_names(root, environment))
 
 
+def _compare_link(config: ReleaseConfig, previous: str | None, tag: str) -> str:
+    if config.repository is None or previous is None:
+        return ""
+    compare = f"{quote(previous, safe='')}...{quote(tag, safe='')}"
+    return f"\n**Full Changelog**: {github_url(config.repository)}/compare/{compare}\n"
+
+
+def _release_notes(
+    root: Path, config: ReleaseConfig, tag: str, environment: Mapping[str, str]
+) -> str:
+    if config.changelog is None:
+        raise ReleaseError("Release notes require the policy's changelog.")
+    previous = _find_previous_tag(root, config, tag, environment)
+    commit = _annotated_tag_commit(root, tag, environment)
+    try:
+        text = git_command(root, ("show", f"{commit}:{config.changelog}"), environment)
+    except ReleaseError as error:
+        raise ReleaseError(f"Cannot read {config.changelog} at {tag}: {error}") from error
+    notes = extract_section(text, version_text(config, tag), f"{config.changelog} at {tag}")
+    return notes + _compare_link(config, previous, tag)
+
+
+def _run_notes(
+    args: argparse.Namespace, root: Path, config: ReleaseConfig, environment: Mapping[str, str]
+) -> str:
+    return _release_notes(root, config, args.tag, environment)
+
+
 def _run_validate_tag(
     args: argparse.Namespace, root: Path, config: ReleaseConfig, environment: Mapping[str, str]
 ) -> str:
@@ -160,6 +192,18 @@ def _parser() -> argparse.ArgumentParser:
     add_location_arguments(previous, defaults=False)
     previous.add_argument("tag", metavar="TAG")
     previous.set_defaults(handler=_run_previous_tag)
+    notes = commands.add_parser(
+        "notes",
+        help="Print the release notes for TAG from the changelog",
+        description=(
+            "Print TAG's section of the policy's changelog as committed at TAG, "
+            "followed by a compare link to the previous release when the policy names a "
+            "repository."
+        ),
+    )
+    add_location_arguments(notes, defaults=False)
+    notes.add_argument("tag", metavar="TAG")
+    notes.set_defaults(handler=_run_notes)
     publication = commands.add_parser(
         "publish",
         help="Create, complete and publish the GitHub release for TAG",

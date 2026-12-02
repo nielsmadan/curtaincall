@@ -6,6 +6,7 @@ import shlex
 import sys
 import time
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
@@ -14,7 +15,15 @@ import pytest
 from curtaincall import cli, pins
 from curtaincall.config import dump_pins, load_config, parse_pins
 from curtaincall.errors import ReleaseError
-from curtaincall.models import Pin, PinAsset, PinReference, PinUpdate, ReleaseRequest, Stage
+from curtaincall.models import (
+    Clock,
+    Pin,
+    PinAsset,
+    PinReference,
+    PinUpdate,
+    ReleaseRequest,
+    Stage,
+)
 from curtaincall.pins import parse_release, pin_stage, release_version, rewrite_references
 from curtaincall.release import release as run_release
 from tests.helpers import executable, git, tag, write_policy
@@ -463,7 +472,9 @@ class Project:
         self.git("add", "--all")
         self.git("commit", "-m", message)
 
-    def release(self, *, dry_run: bool = False, keep_pins: bool = False) -> None:
+    def release(
+        self, *, dry_run: bool = False, keep_pins: bool = False, clock: Clock = time.time
+    ) -> None:
         run_release(
             self.root,
             load_config(self.root / "scripts/release.json"),
@@ -472,7 +483,7 @@ class Project:
             ),
             self.environment,
             prompt=None,
-            clock=time.time,
+            clock=clock,
         )
 
     def remote_log(self) -> list[str]:
@@ -491,6 +502,7 @@ STAGES: Final = [
     }
 ]
 KEEP_PINS: Final = "To release without updating pins, run curtains with --keep-pins."
+RELEASE_DAY: Final = datetime(2026, 12, 2, tzinfo=UTC).timestamp()
 
 
 @pytest.fixture
@@ -874,3 +886,13 @@ def test_release_stage_update_prints_no_commit_advice(
     capsys.readouterr()
     assert pinned.run("update", "--release-stage", "--", "tool", "v1.1.0") == 0
     assert capsys.readouterr().out == "Pinned tool 1.0.0 -> 1.1.0.\n"
+
+
+def test_release_changelog_lists_the_pin_update(project: Project) -> None:
+    write_policy(project.root, pins=["tool"], stages=STAGES, changelog="CHANGELOG.md")
+    project.commit_all("feat: add a changelog")
+    project.release(clock=lambda: RELEASE_DAY)
+    assert project.git("show", "v0.2.0:CHANGELOG.md") == (
+        "# Changelog\n\n## 0.2.0 - 2026-12-02\n\n"
+        "### Features\n\n- Add a changelog\n\n### Fixes\n\n- Update tool to 1.1.0"
+    )

@@ -37,6 +37,7 @@ class ReleaseConfig:
     draft: bool
     sign: bool
     pins: tuple[str, ...]
+    changelog: str | None
 
 
 @dataclass(frozen=True, slots=True)

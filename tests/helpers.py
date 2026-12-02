@@ -24,6 +24,15 @@ def commit(
     return git(root, environment, "rev-parse", "HEAD")
 
 
+def commit_changelog(
+    root: Path, environment: dict[str, str], text: str, message: str, path: str = "CHANGELOG.md"
+) -> None:
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text(text)
+    git(root, environment, "add", "--", path)
+    git(root, environment, "commit", "-m", message)
+
+
 def tag(
     root: Path,
     environment: dict[str, str],

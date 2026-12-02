@@ -4,10 +4,13 @@ import shutil
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Final
 from urllib.parse import quote, urlencode
 
+from curtaincall.changelog import Changelog
 from curtaincall.errors import NothingToRelease, ReleaseCancelled, ReleaseError, short_id
 from curtaincall.git import (
     BRANCH_REFS,
@@ -16,6 +19,7 @@ from curtaincall.git import (
     branch_ref,
     changed_paths,
     git_command,
+    github_url,
     head_commit,
     object_type,
     tag_ref,
@@ -205,14 +209,40 @@ def _preview(
             print(f"  - {subject}")
 
 
+def _changelog(
+    root: Path, config: ReleaseConfig, state: ReleaseState, pins: _PinPlan, clock: Clock
+) -> Changelog | None:
+    if config.changelog is None:
+        return None
+    return Changelog(
+        root,
+        config.changelog,
+        datetime.fromtimestamp(clock(), UTC).date().isoformat(),
+        (*reversed(state.messages), *pins.messages),
+    )
+
+
+def _describe(changelog: Changelog | None, version: Version | None) -> None:
+    if changelog is not None and version is not None:
+        print(f"\nChangelog entry for {changelog.path}:\n")
+        print(changelog.section(version))
+
+
+def _check(changelog: Changelog | None, version: Version | None) -> None:
+    if changelog is not None:
+        changelog.check(version)
+
+
 def _confirm(
     config: ReleaseConfig,
     state: ReleaseState,
     proposal: Proposal,
     prompt: Prompt,
     pins: _PinPlan,
+    changelog: Changelog | None,
 ) -> Version | None:
     candidate = proposal.version
+    _describe(changelog, candidate)
     while True:
         answer = prompt(
             "Release? [y/N/version] " if candidate else "Release version (Enter cancels): "
@@ -223,10 +253,12 @@ def _confirm(
         if answer.lower() in {"y", "yes"} and candidate is not None:
             return candidate
         try:
-            candidate = select_version(config, answer, state.latest)
+            chosen = select_version(config, answer, state.latest)
+            _check(changelog, chosen)
         except ReleaseError as error:
             print(error)
             continue
+        candidate = chosen
         _preview(
             config,
             state,
@@ -235,6 +267,7 @@ def _confirm(
             ),
             pins,
         )
+        _describe(changelog, candidate)
 
 
 def _create_tag(
@@ -322,12 +355,11 @@ def _prepare_and_tag(
     reviewed: RepositorySnapshot,
     version: Version,
     environment: Mapping[str, str],
-    before_stages: Callable[[], None],
+    prepare_release: Callable[[], None],
 ) -> _Prepared:
     tag = release_tag(config, version)
     try:
-        before_stages()
-        prepare(root, config, version, sys.executable, environment)
+        prepare_release()
         prepared = head_commit(root, environment)
         _require_reviewed(reviewed, inspect_snapshot(root, config, environment), prepared)
         return _Prepared(
@@ -351,7 +383,7 @@ def _report(config: ReleaseConfig, tag: str, head: str) -> None:
     print(f"Pushed {tag} at {head}.")
     print(config.success_message)
     if config.repository is not None:
-        base = f"https://github.com/{quote(config.repository, safe='/')}"
+        base = github_url(config.repository)
         print(f"Tag: {base}/releases/tag/{quote(tag, safe='')}")
         if config.workflow is not None:
             query = urlencode({"query": "branch:" + tag})
@@ -402,9 +434,12 @@ def release(
         pending_messages=pins.messages,
     )
     _preview(config, reviewed, proposal, pins)
+    changelog = _changelog(root, config, reviewed, pins, clock)
     preflight = Preflight(root, config.preflight, request.recheck, environment, clock)
     deferred = bool(pins.updates and config.preflight)
     if request.dry_run:
+        _check(changelog, proposal.version)
+        _describe(changelog, proposal.version)
         if deferred:
             print(_DEFERRED_PREFLIGHT)
         else:
@@ -415,6 +450,7 @@ def release(
         raise NothingToRelease(
             "No automatic release; supply a version override to release these changes."
         )
+    _check(changelog, proposal.version)
     if deferred:
         print(_DEFERRED_PREFLIGHT)
     else:
@@ -425,22 +461,29 @@ def release(
     version = (
         proposal.version
         if request.yes or prompt is None
-        else _confirm(config, reviewed, proposal, prompt, pins)
+        else _confirm(config, reviewed, proposal, prompt, pins, changelog)
     )
     if version is None:
         return
+    _check(changelog, version)
     snapshot = reviewed.snapshot
     _require_reviewed(snapshot, inspect_snapshot(root, config, environment), snapshot.head)
 
-    def update_pins_then_check() -> None:
+    def prepare_release() -> None:
         for update in pins.updates:
             _update_pin(root, config, update, version, environment)
         if deferred:
             _preflight_after_pins(preflight)
+        prepare(
+            root,
+            config,
+            version,
+            sys.executable,
+            environment,
+            first_stage_edit=None if changelog is None else partial(changelog.write, version),
+        )
 
-    prepared = _prepare_and_tag(
-        root, config, snapshot, version, environment, update_pins_then_check
-    )
+    prepared = _prepare_and_tag(root, config, snapshot, version, environment, prepare_release)
     tag = release_tag(config, version)
     _push(
         root,

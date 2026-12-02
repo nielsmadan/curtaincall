@@ -7,11 +7,12 @@ It's an internal tool. I built it to replace the one-off release scripts I had i
 ## What it does
 
 - **Proposes the version.** It reads [Conventional Commits](https://www.conventionalcommits.org/) since the last release tag. `feat` bumps minor, `fix` and `perf` bump patch, and breaking changes bump major. You can override with `patch`, `minor`, `major` or an exact version.
-- **Runs your release steps in order.** Preflight checks run first. Then come preparation stages: version bumps, lockfile updates, changelog generation, anything a command can do. Each stage declares which files it may change and becomes its own commit.
+- **Runs your release steps in order.** Preflight checks run first. Then come preparation stages: version bumps, lockfile updates, anything a command can do. Each stage declares which files it may change and becomes its own commit.
+- **Writes the changelog.** Point `changelog` at a file and each release adds an entry built from its Conventional Commits, committed with the first stage ([details](docs/release.md#changelog)).
 - **Doesn't repeat checks.** Wrap your pre-push checks in `curtains run --` and the release skips any preflight command that already passed for the same tree in the last 4 hours ([how it works](docs/release.md#skipping-checks-that-already-passed)).
 - **Fails closed.** It refuses to start without a clean worktree on the release branch, or when local and remote release tags disagree. `--dry-run` is strictly read-only, and nothing reaches the remote unless every step succeeds.
 - **Publishes atomically.** It pushes the branch and the annotated (optionally signed) tag together, or not at all.
-- **Hands off to CI.** `curtains ci` validates the pushed tag, finds the previous tag for release notes, and creates or completes the GitHub release with assets. Re-running a failed workflow is safe.
+- **Hands off to CI.** `curtains ci` validates the pushed tag, prints the release notes from the changelog, and creates or completes the GitHub release with assets. Re-running a failed workflow is safe.
 
 ## Who it's for
 
@@ -38,14 +39,12 @@ Add `scripts/release.json` to the repository you want to release:
 {
   "name": "Example",
   "initial_version": "0.1.0",
+  "changelog": "CHANGELOG.md",
   "preflight": [["just", "check"]],
   "stages": [
     {
-      "files": ["pyproject.toml", "CHANGELOG.md"],
-      "commands": [
-        ["{python}", "scripts/set_version.py", "{version}"],
-        ["git-cliff", "--tag", "{tag}", "-o", "CHANGELOG.md"]
-      ],
+      "files": ["pyproject.toml"],
+      "commands": [["{python}", "scripts/set_version.py", "{version}"]],
       "message": "chore: release {version}"
     }
   ]
@@ -73,6 +72,7 @@ The action installs `curtains` at the version of the tag you pin. A tag-triggere
     fetch-depth: 0
 - uses: nielsmadan/curtaincall@v2.2.0
 - run: curtains ci validate-tag "$GITHUB_REF_NAME" "$GITHUB_SHA"
+- run: curtains ci notes "$GITHUB_REF_NAME" > notes.md
 - run: curtains ci publish "$GITHUB_REF_NAME" "$GITHUB_SHA" --notes notes.md dist/*
   env:
     GH_TOKEN: ${{ github.token }}

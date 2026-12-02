@@ -1,6 +1,6 @@
 import json
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path, PurePosixPath
 from string import Formatter
 from typing import Final, cast
@@ -201,6 +201,7 @@ class _TagPolicy:
     repository: str | None
     workflow: str | None
     draft: bool
+    changelog: str | None
 
 
 def _tag_policy(obj: dict[str, object]) -> _TagPolicy:
@@ -239,6 +240,7 @@ def _tag_policy(obj: dict[str, object]) -> _TagPolicy:
         repository=repository,
         workflow=workflow,
         draft=draft,
+        changelog=_changelog(obj),
     )
 
 
@@ -266,6 +268,35 @@ def _read_policy(path: Path, allowed: frozenset[str] | None) -> dict[str, object
     return _object(_decode(raw, "policy"), "policy", allowed)
 
 
+def _changelog(obj: dict[str, object]) -> str | None:
+    if "changelog" not in obj:
+        return None
+    return _path(_string(obj["changelog"], "policy.changelog"), "policy.changelog")
+
+
+def covers(files: tuple[str, ...], path: str) -> bool:
+    return any(path == item or path.startswith(item + "/") for item in files)
+
+
+def _with_changelog(stages: tuple[Stage, ...], changelog: str | None) -> tuple[Stage, ...]:
+    if changelog is None:
+        return stages
+    if not stages:
+        raise ReleaseError(
+            "policy.changelog: requires a stage; the first stage commits the changelog"
+        )
+    first, *rest = stages
+    if covers(first.files, changelog):
+        return stages
+    later = next((i for i, stage in enumerate(rest, 1) if covers(stage.files, changelog)), None)
+    if later is not None:
+        raise ReleaseError(
+            f"policy.changelog: policy.stages[{later}].files covers {changelog}, but the first "
+            "stage commits the changelog; list it in policy.stages[0].files instead"
+        )
+    return (replace(first, files=(*first.files, changelog)), *rest)
+
+
 def load_config(path: Path) -> ReleaseConfig:
     obj = _read_policy(path, _POLICY_KEYS)
     tag = _tag_policy(obj)
@@ -278,9 +309,12 @@ def load_config(path: Path) -> ReleaseConfig:
         history_paths=_paths(obj.get("history_paths", []), "policy.history_paths"),
         tools=_strings(obj.get("tools", []), "policy.tools"),
         preflight=_commands(obj.get("preflight", []), "policy.preflight"),
-        stages=tuple(
-            _stage(item, f"policy.stages[{i}]")
-            for i, item in enumerate(_array(obj.get("stages", []), "policy.stages"))
+        stages=_with_changelog(
+            tuple(
+                _stage(item, f"policy.stages[{i}]")
+                for i, item in enumerate(_array(obj.get("stages", []), "policy.stages"))
+            ),
+            tag.changelog,
         ),
         success_message=_string(
             obj.get("success_message", "Version tag pushed."), "policy.success_message"
@@ -291,6 +325,7 @@ def load_config(path: Path) -> ReleaseConfig:
         draft=tag.draft,
         sign=_boolean(obj, "sign"),
         pins=_pin_names(obj.get("pins", []), "policy.pins"),
+        changelog=tag.changelog,
     )
 
 
@@ -313,12 +348,17 @@ def load_tag_policy(path: Path) -> ReleaseConfig:
         draft=tag.draft,
         sign=False,
         pins=(),
+        changelog=tag.changelog,
     )
 
 
 def validate_paths(root: Path, config: ReleaseConfig) -> None:
     resolved_root = root.resolve()
-    paths = (*config.history_paths, *(path for stage in config.stages for path in stage.files))
+    paths = (
+        *config.history_paths,
+        *(path for stage in config.stages for path in stage.files),
+        *((config.changelog,) if config.changelog is not None else ()),
+    )
     for path in paths:
         try:
             target = (root / path).resolve()

@@ -4,8 +4,9 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ from curtaincall.release import (
     release,
 )
 from curtaincall.stages import prepare
-from tests.helpers import executable
+from tests.helpers import commit_changelog, executable
 
 pytestmark = pytest.mark.integration
 
@@ -60,6 +61,7 @@ def run_release(  # noqa: PLR0913
     yes: bool = True,
     version: str | None = None,
     prompt: Callable[[str], str] | None = None,
+    clock: Callable[[], float] = time.time,
 ) -> None:
     release(
         root,
@@ -67,7 +69,7 @@ def run_release(  # noqa: PLR0913
         ReleaseRequest(version=version, dry_run=dry_run, yes=yes, keep_pins=False, recheck=False),
         environment,
         prompt=prompt,
-        clock=time.time,
+        clock=clock,
     )
 
 
@@ -1231,7 +1233,7 @@ def test_interrupted_preparation_reports_leftovers(
 ) -> None:
     before = git(repository, git_environment, "rev-parse", "HEAD")
 
-    def interrupted(*_: object) -> None:
+    def interrupted(*_: object, **__: object) -> None:
         if left == "commit":
             git(repository, git_environment, "commit", "--allow-empty", "-m", "chore: prepare")
         if left == "file":
@@ -1253,7 +1255,7 @@ def test_interrupted_preparation_reports_leftovers(
 
 
 def interrupt_inspection(monkeypatch: pytest.MonkeyPatch, first: BaseException) -> None:
-    def interrupted(*_: object) -> None:
+    def interrupted(*_: object, **__: object) -> None:
         raise first
 
     def interrupted_again(*_: object) -> frozenset[str]:
@@ -1391,3 +1393,252 @@ def test_state_changes_name_each_difference() -> None:
         f"origin's main moved from {START_ID[:12]} to {MOVED_ID[:12]}",
         f"local tag v1.0.0 moved from {START_ID[:12]} to {MOVED_ID[:12]}",
     ]
+
+
+RELEASE_DAY = datetime(2026, 12, 2, 23, 30, tzinfo=UTC).timestamp()
+
+
+@pytest.fixture
+def far_east(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    monkeypatch.setenv("TZ", "Pacific/Kiritimati")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def with_changelog(
+    config: ReleaseConfig, path: str = "CHANGELOG.md", first: Stage | None = None
+) -> ReleaseConfig:
+    return replace(config, changelog=path, stages=(first or stage(files=("tracked.txt", path)),))
+
+
+def released_without_a_bump(root: Path, environment: dict[str, str], changelog: str) -> None:
+    git(root, environment, "tag", "-a", "-m", "previous", "v0.1.0")
+    git(root, environment, "push", "origin", "refs/tags/v0.1.0")
+    commit_changelog(root, environment, changelog, "chore: draft notes")
+
+
+@pytest.mark.usefixtures("far_east")
+def test_release_commit_carries_the_changelog_entry(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    released(repository, git_environment)
+    commit_changelog(
+        repository,
+        git_environment,
+        "# Changelog\n\n## 0.1.0 - 2026-11-01\n\n- First\n",
+        "feat: add a changelog",
+    )
+    git(repository, git_environment, "commit", "--allow-empty", "-m", "chore: tidy")
+    git(repository, git_environment, "commit", "--allow-empty", "-m", "feat: add notes")
+    run_release(repository, with_changelog(config), git_environment, clock=lambda: RELEASE_DAY)
+    assert git(repository, git_environment, "log", "-1", "--format=%s", "v0.2.0") == (
+        "chore: prepare 0.2.0"
+    )
+    assert git(repository, git_environment, "show", "v0.2.0:CHANGELOG.md") == (
+        "# Changelog\n\n"
+        "## 0.2.0 - 2026-12-02\n\n"
+        "### Features\n\n- Add a changelog\n- Add notes\n\n"
+        "### Fixes\n\n- Improve\n\n"
+        "## 0.1.0 - 2026-11-01\n\n- First"
+    )
+    assert git(repository, git_environment, "status", "--porcelain") == ""
+
+
+def test_first_stage_commands_run_on_a_clean_tree_and_checks_see_the_entry(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    released(repository, git_environment)
+    clean = (
+        "import subprocess; from pathlib import Path; "
+        "assert subprocess.run(['git', 'status', '--porcelain'], capture_output=True, "
+        "check=True).stdout == b''; Path('tracked.txt').write_text('{version}')"
+    )
+    entry = "from pathlib import Path; assert '## 0.1.1 - ' in Path('CHANGELOG.md').read_text()"
+    first = stage(clean, files=("tracked.txt", "CHANGELOG.md"), checks=(command(entry),))
+    run_release(repository, with_changelog(config, first=first), git_environment)
+    assert git(
+        repository, git_environment, "show", "--name-only", "--format=", "v0.1.1^{commit}"
+    ) == ("CHANGELOG.md\ntracked.txt")
+
+
+def test_first_release_creates_the_changelog_in_a_subdirectory(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    (repository / "python").mkdir()
+    run_release(
+        repository,
+        with_changelog(config, "python/CHANGELOG.md"),
+        git_environment,
+        clock=lambda: RELEASE_DAY,
+    )
+    assert git(repository, git_environment, "show", "v0.1.0:python/CHANGELOG.md") == (
+        "# Changelog\n\n## 0.1.0 - 2026-12-02\n\n### Features\n\n- Initial"
+    )
+
+
+def test_dry_run_prints_the_changelog_entry_without_writing(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    released(repository, git_environment)
+    run_release(
+        repository, with_changelog(config), git_environment, dry_run=True, clock=lambda: RELEASE_DAY
+    )
+    assert capsys.readouterr().out.splitlines()[-10:] == [
+        "",
+        "Changelog entry for CHANGELOG.md:",
+        "",
+        "## 0.1.1 - 2026-12-02",
+        "",
+        "### Fixes",
+        "",
+        "- Improve",
+        "",
+        "Dry run: checks, preparation, tagging and publication skipped.",
+    ]
+    assert (repository / "CHANGELOG.md").exists() is False
+
+
+@pytest.mark.parametrize(
+    "text, message",
+    [
+        (
+            "# Changelog\n\n## Unreleased\n\n- Draft\n",
+            "^CHANGELOG.md starts with an Unreleased section; ",
+        ),
+        (
+            "# Changelog\n\n## 0.1.1 - 2026-12-01\n\n- Early\n",
+            r"^CHANGELOG.md already has an entry for 0\.1\.1\.$",
+        ),
+    ],
+)
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_unusable_changelog_stops_the_release_before_preflight(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    dry_run: bool,
+    text: str,
+    message: str,
+) -> None:
+    released(repository, git_environment)
+    commit_changelog(repository, git_environment, text, "chore: draft notes")
+    marker = repository.parent / "marker"
+    trap = command(f"from pathlib import Path; Path({str(marker)!r}).write_text('ran')")
+    before = inspect_repository(repository, config, git_environment)
+    with pytest.raises(ReleaseError, match=message):
+        run_release(
+            repository,
+            replace(with_changelog(config), preflight=(trap,)),
+            git_environment,
+            dry_run=dry_run,
+        )
+    assert marker.exists() is False
+    assert inspect_repository(repository, config, git_environment) == before
+
+
+def test_interactive_release_shows_and_writes_the_chosen_version(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    released(repository, git_environment)
+    answers = iter(("0.3.0", "y"))
+    shown: list[str] = []
+
+    def answer(_: str) -> str:
+        shown.append(capsys.readouterr().out)
+        return next(answers)
+
+    run_release(
+        repository,
+        with_changelog(config),
+        git_environment,
+        yes=False,
+        prompt=answer,
+        clock=lambda: RELEASE_DAY,
+    )
+    assert "Changelog entry for CHANGELOG.md:\n\n## 0.1.1 - 2026-12-02\n" in shown[0]
+    assert "Changelog entry for CHANGELOG.md:\n\n## 0.3.0 - 2026-12-02\n" in shown[1]
+    assert git(repository, git_environment, "show", "v0.3.0:CHANGELOG.md") == (
+        "# Changelog\n\n## 0.3.0 - 2026-12-02\n\n### Fixes\n\n- Improve"
+    )
+
+
+def test_chosen_version_with_an_entry_is_asked_again(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    released(repository, git_environment)
+    commit_changelog(
+        repository,
+        git_environment,
+        "# Changelog\n\n## 0.3.0 - 2026-11-01\n\n- Planned\n",
+        "chore: plan notes",
+    )
+    answers = iter(("0.3.0", "0.4.0", "y"))
+    shown: list[str] = []
+
+    def answer(_: str) -> str:
+        shown.append(capsys.readouterr().out)
+        return next(answers)
+
+    run_release(repository, with_changelog(config), git_environment, yes=False, prompt=answer)
+    assert shown[1].startswith("CHANGELOG.md already has an entry for 0.3.0.\n")
+    assert git(repository, git_environment, "tag", "--list") == "v0.1.0\nv0.4.0"
+
+
+def test_unreleased_changelog_without_a_bump_stops_before_preflight(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    released_without_a_bump(
+        repository, git_environment, "# Changelog\n\n## Unreleased\n\n- Draft\n"
+    )
+    marker = repository.parent / "marker"
+    trap = command(f"from pathlib import Path; Path({str(marker)!r}).write_text('ran')")
+    before = inspect_repository(repository, config, git_environment)
+    with pytest.raises(ReleaseError, match=r"^CHANGELOG\.md starts with an Unreleased section; "):
+        run_release(
+            repository,
+            replace(with_changelog(config), preflight=(trap,)),
+            git_environment,
+            yes=False,
+            prompt=lambda _: "0.2.0",
+        )
+    assert marker.exists() is False
+    assert inspect_repository(repository, config, git_environment) == before
+
+
+def test_unattended_release_without_a_bump_reports_nothing_to_release(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    released_without_a_bump(
+        repository, git_environment, "# Changelog\n\n## Unreleased\n\n- Draft\n"
+    )
+    with pytest.raises(NothingToRelease, match=r"^No automatic release; "):
+        run_release(repository, with_changelog(config), git_environment)
+
+
+def test_later_stages_commit_after_the_changelog_stage(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    released(repository, git_environment)
+    entry = "from pathlib import Path; assert '## 0.1.1 - ' in Path('CHANGELOG.md').read_text()"
+    later = stage(
+        "from pathlib import Path; Path('next.txt').write_text('{version}')",
+        files=("next.txt",),
+        checks=(command(entry),),
+    )
+    policy = replace(with_changelog(config), stages=(*with_changelog(config).stages, later))
+    run_release(repository, policy, git_environment)
+    assert [
+        git(repository, git_environment, "show", "--name-only", "--format=", revision)
+        for revision in ("v0.1.1^{commit}~1", "v0.1.1^{commit}")
+    ] == ["CHANGELOG.md\ntracked.txt", "next.txt"]

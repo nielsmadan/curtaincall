@@ -1,6 +1,6 @@
 # Migrating a release wrapper
 
-Install `curtains` first (see the README). In a consumer, retain its release policy, preparation scripts, changelog configuration and tag-triggered publication CI. Replace only the local orchestration wrapper with `curtains`, keeping its command arguments explicit. Existing preflight and stage commands remain consumer-owned and still need their tools.
+Install `curtains` first (see the README). In a consumer, retain its release policy, preparation scripts and tag-triggered publication CI. A changelog generator such as git-cliff can stay as a stage command, or be replaced by the policy's [`changelog`](configuration.md) key: drop the generator command and its configuration, and produce the workflow's release notes with `curtains ci notes TAG`. Replace only the local orchestration wrapper with `curtains`, keeping its command arguments explicit. Existing preflight and stage commands remain consumer-owned and still need their tools.
 
 A consumer's Just recipe can forward arguments:
 

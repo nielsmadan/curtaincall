@@ -67,7 +67,6 @@ def test_distribution_contents(distributions: tuple[Path, Path], package_source:
             "README.md",
             "AGENTS.md",
             "CHANGELOG.md",
-            "cliff.toml",
             "docs/overview.md",
             "docs/configuration.md",
             "docs/architecture.md",

@@ -6,7 +6,7 @@ The parser in [config.py](../src/curtaincall/config.py) rejects duplicate or unk
 
 `--directory DIR` selects the starting directory, defaulting to the current directory. Git determines the worktree root. The default policy is `<root>/scripts/release.json`; a relative `--config PATH` resolves from the starting directory and must resolve inside that worktree. Installed package location never selects the target repository. Nested policies require explicit selection.
 
-Commands run at the Git root. Stage files and history paths are literal root-relative paths: no absolute paths, `.`/`..` segments, `.git`, backslashes, glob or pathspec syntax. Symlinks must resolve inside the root and outside `.git`. A directory allows its descendants at slash boundaries: `dist` includes `dist/file`, never `dist-other`.
+Commands run at the Git root. Stage files, history paths and the changelog path are literal root-relative paths: no absolute paths, `.`/`..` segments, `.git`, backslashes, glob or pathspec syntax. Symlinks must resolve inside the root and outside `.git`. A directory allows its descendants at slash boundaries: `dist` includes `dist/file`, never `dist-other`.
 
 Required-tool lookup uses the same root as command execution: relative `PATH` entries resolve from the Git root, and an empty entry denotes that root. Search order is preserved. When `PATH` is absent, lookup and execution use the system default search path (`os.defpath`); an explicitly empty `PATH` still denotes the Git root.
 
@@ -23,6 +23,7 @@ Required-tool lookup uses the same root as command execution: relative `PATH` en
 | `tools` | Executables required for a real run; `[]`. Slash-containing names resolve from root. |
 | `preflight` | Preflight argv arrays; `[]`. Run once before confirmation, or after the pin stages when a pin update is pending. A command that [`curtains run`](release.md#skipping-checks-that-already-passed) recorded as passed for the same tree in the last 4 hours is skipped. Unrelated to a stage's `checks`, which run after that stage's commands. |
 | `stages` | Sequential preparation stages; `[]` means tag only. |
+| `changelog` | Optional literal root-relative path of the changelog that each release adds an entry to; requires a stage. The first stage commits it: the path joins that stage's `files` when they don't already cover it, and a policy where only a later stage's `files` cover it is rejected. `curtains ci notes` reads it. See [Changelog](release.md#changelog). |
 | `pins` | Names of pins in `scripts/pins.json` that every release updates first; `[]`. See [pins in a release](release.md#pins-in-a-release). |
 | `suggest` | Optional single argv array returning a canonical version, optionally prefixed. |
 | `success_message` | Line printed after a successful push; `Version tag pushed.` It does not configure `curtains ci publish`. |
@@ -55,8 +56,9 @@ Escape literal braces as `{{` and `}}`. Attribute/index access, conversions and 
 {
   "name": "Example",
   "initial_version": "0.1.0",
+  "changelog": "CHANGELOG.md",
   "stages": [{
-    "files": ["pyproject.toml", "uv.lock", "CHANGELOG.md"],
+    "files": ["pyproject.toml", "uv.lock"],
     "commands": [["{python}", "scripts/prepare_release.py", "{version}"], ["uv", "lock"]],
     "checks": [["just", "check-package"]],
     "message": "chore: release {version}"
@@ -64,7 +66,7 @@ Escape literal braces as `{{` and `}}`. Attribute/index access, conversions and 
 }
 ```
 
-The preparation script is consumer-owned. The stage allowlist must cover everything its commands and hooks change. The engine commits only changed declared files; a no-change stage creates no commit. See the [self-release policy](../scripts/release.json) for changelog generation and prepared-package verification.
+The preparation script is consumer-owned. The stage allowlist must cover everything its commands and hooks change. The engine commits only changed declared files; a no-change stage creates no commit. With `changelog` set, the engine writes the entry after the first stage's commands and before its checks, so the commands see a clean tree and the checks see the entry. See the [self-release policy](../scripts/release.json) for prepared-package verification.
 
 ## Version selection
 

@@ -10,7 +10,7 @@ from curtaincall.ci import release_commit
 from curtaincall.errors import ReleaseError
 from curtaincall.models import ReleaseConfig
 from tests import helpers
-from tests.helpers import commit, git, write_policy
+from tests.helpers import commit, commit_changelog, git, write_policy
 
 pytestmark = pytest.mark.integration
 
@@ -301,3 +301,98 @@ def test_cli_previous_tag_rejects_shallow_clone(
     policy(shallow)
     assert ci.main(("previous-tag", "--directory", str(shallow), "v0.2.0")) == 1
     assert "full-history checkout" in capsys.readouterr().err
+
+
+def changelog_release(
+    root: Path, environment: dict[str, str], name: str, changelog: str, path: str = "CHANGELOG.md"
+) -> None:
+    commit_changelog(root, environment, changelog, f"chore: release {name}", path)
+    tag(root, environment, name)
+
+
+@pytest.mark.usefixtures("environ")
+def test_cli_notes_prints_the_section_and_a_compare_link(
+    repository: Path, git_environment: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = "# Changelog\n\n## [0.1.0] - 2026-11-01\n\n- First\n"
+    changelog_release(repository, git_environment, "v0.1.0", first)
+    second = (
+        "# Changelog\n\n## 0.2.0 - 2026-12-02\n\n### Features\n\n- Add notes\n\n"
+        + first.removeprefix("# Changelog\n\n")
+    )
+    changelog_release(repository, git_environment, "v0.2.0", second)
+    (repository / "CHANGELOG.md").write_text("# Changelog\n")
+    policy(repository, repository="example/project", changelog="CHANGELOG.md")
+    arguments = ("--directory", str(repository))
+    assert ci.main(("notes", *arguments, "v0.2.0")) == 0
+    assert capsys.readouterr() == (
+        (
+            "### Features\n\n- Add notes\n\n"
+            "**Full Changelog**: https://github.com/example/project/compare/v0.1.0...v0.2.0\n"
+        ),
+        "",
+    )
+    assert ci.main(("notes", *arguments, "v0.1.0")) == 0
+    assert capsys.readouterr() == ("- First\n", "")
+
+
+@pytest.mark.usefixtures("environ")
+def test_cli_notes_reads_a_component_changelog(
+    repository: Path, git_environment: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    older = "# Changelog\n\n## 0.9.0 - 2026-11-02\n\n- First\n"
+    changelog_release(repository, git_environment, "python-v0.9.0", older, "python/CHANGELOG.md")
+    text = "# Changelog\n\n## 1.0.0 - 2026-12-02\n\n### Fixes\n\n- Fix the parser\n"
+    changelog_release(repository, git_environment, "python-v1.0.0", text, "python/CHANGELOG.md")
+    policy(repository, tag_prefix="python-v", changelog="python/CHANGELOG.md")
+    assert ci.main(("notes", "--directory", str(repository), "python-v1.0.0")) == 0
+    assert capsys.readouterr() == ("### Fixes\n\n- Fix the parser\n", "")
+
+
+@pytest.mark.usefixtures("environ")
+@pytest.mark.parametrize(
+    "changelog, path, message",
+    [
+        (
+            "# Changelog\n\n## 0.0.9\n\n- Old\n",
+            "CHANGELOG.md",
+            "CHANGELOG.md at v0.1.0 has no entry for 0.1.0.\n",
+        ),
+        ("# Changelog\n", "NOTES.md", "Cannot read CHANGELOG.md at v0.1.0"),
+    ],
+)
+def test_cli_notes_requires_the_section_at_the_tag(
+    repository: Path,
+    git_environment: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+    changelog: str,
+    path: str,
+    message: str,
+) -> None:
+    changelog_release(repository, git_environment, "v0.1.0", changelog, path)
+    policy(repository, changelog="CHANGELOG.md")
+    assert ci.main(("notes", "--directory", str(repository), "v0.1.0")) == 1
+    assert capsys.readouterr().err.startswith(f"curtains: {message}")
+
+
+@pytest.mark.usefixtures("environ")
+def test_cli_notes_requires_a_changelog_policy(
+    repository: Path, released: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    policy(repository)
+    assert ci.main(("notes", "--directory", str(repository), "v0.1.0")) == 1
+    assert capsys.readouterr() == (
+        "",
+        "curtains: Release notes require the policy's changelog.\n",
+    )
+
+
+@pytest.mark.usefixtures("environ")
+def test_cli_notes_requires_an_annotated_tag(
+    repository: Path, git_environment: dict[str, str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    commit(repository, git_environment, "feat: release")
+    tag(repository, git_environment, annotated=False)
+    policy(repository, changelog="CHANGELOG.md")
+    assert ci.main(("notes", "--directory", str(repository), "v0.1.0")) == 1
+    assert "must be an annotated tag" in capsys.readouterr().err

@@ -6,15 +6,15 @@
   "initial_version": "1.0.0",
   "sign": true,
   "tag_prefix": "v",
-  "tools": ["git", "uv", "uvx", "just"],
+  "changelog": "CHANGELOG.md",
+  "tools": ["git", "uv", "just"],
   "preflight": [["just", "check-static"], ["just", "coverage"]],
   "stages": [
     {
-      "files": ["pyproject.toml", "uv.lock", "CHANGELOG.md"],
+      "files": ["pyproject.toml", "uv.lock"],
       "commands": [
         ["{python}", "scripts/prepare_release.py", "{version}"],
-        ["uv", "lock"],
-        ["just", "changelog", "{version}"]
+        ["uv", "lock"]
       ],
       "checks": [["just", "build"], ["just", "check-package"]],
       "message": "chore: release {version}"
