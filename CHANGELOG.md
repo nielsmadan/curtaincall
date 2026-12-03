@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.0 - 2026-12-03
+
+### Features
+
+- Generate the changelog and release notes natively
+
 ## v2.3.0
 
 ### Features
