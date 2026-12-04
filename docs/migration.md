@@ -27,7 +27,7 @@ A consumer's tag-triggered workflow often carries a helper script that validates
 - uses: actions/checkout@v7.0.1
   with:
     fetch-depth: 0
-- uses: nielsmadan/curtaincall@v2.2.0
+- uses: nielsmadan/curtaincall@v2.4.0
 - env:
     RELEASE_TAG: ${{ github.ref_name }}
   run: curtains ci validate-tag "$RELEASE_TAG" "$GITHUB_SHA"

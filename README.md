@@ -70,7 +70,7 @@ The action installs `curtains` at the version of the tag you pin. A tag-triggere
 - uses: actions/checkout@v7.0.1
   with:
     fetch-depth: 0
-- uses: nielsmadan/curtaincall@v2.2.0
+- uses: nielsmadan/curtaincall@v2.4.0
 - run: curtains ci validate-tag "$GITHUB_REF_NAME" "$GITHUB_SHA"
 - run: curtains ci notes "$GITHUB_REF_NAME" > notes.md
 - run: curtains ci publish "$GITHUB_REF_NAME" "$GITHUB_SHA" --notes notes.md dist/*
