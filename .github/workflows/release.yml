@@ -83,21 +83,7 @@ jobs:
       - name: Distribution and installation tests
         run: just check-package
       - name: Build and smoke-test release assets
-        env:
-          VERSION: ${{ steps.project.outputs.version }}
-        run: |
-          just build
-          for ARCHIVE in "dist/curtaincall-${VERSION}-py3-none-any.whl" "dist/curtaincall-${VERSION}.tar.gz"; do
-            test -f "$ARCHIVE"
-            ENV_DIR="$PWD/.cache/release/$(basename "$ARCHIVE")-env"
-            uv venv --python 3.13 "$ENV_DIR"
-            uv pip install --offline --no-deps --python "$ENV_DIR/bin/python" "$ARCHIVE"
-            (
-              cd "$RUNNER_TEMP"
-              "$ENV_DIR/bin/curtains" --help
-              test "$("$ENV_DIR/bin/curtains" --version)" = "curtains $VERSION"
-            )
-          done
+        run: just --justfile ../Justfile --working-directory . check-dist
       - name: Generate release notes and checksums
         run: |
           BUNDLE="$RUNNER_TEMP/release-bundle"
@@ -138,25 +124,18 @@ jobs:
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.13"
+      - uses: extractions/setup-just@v4.0.0
+        with:
+          just-version: "1.58.0"
       - name: Render Homebrew formula
-        run: |
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/source.tar.gz" \
-            "https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${RELEASE_TAG}.tar.gz"
-          mkdir -p "$RUNNER_TEMP/formula"
-          python scripts/release_workflow.py formula \
-            "$RELEASE_TAG" "$RUNNER_TEMP/source.tar.gz" "$RUNNER_TEMP/formula/curtaincall.rb"
+        run: just render-formula "$RELEASE_TAG"
       - name: Install and test through Homebrew
-        run: |
-          brew tap-new --no-git nielsmadan/curtaincall-release-test
-          cp "$RUNNER_TEMP/formula/curtaincall.rb" \
-            "$(brew --repository nielsmadan/curtaincall-release-test)/Formula/curtaincall.rb"
-          brew install --build-from-source nielsmadan/curtaincall-release-test/curtaincall
-          brew test nielsmadan/curtaincall-release-test/curtaincall
+        run: just check-formula
       - name: Save tested formula
         uses: actions/upload-artifact@v7.0.2
         with:
           name: homebrew-formula
-          path: ${{ runner.temp }}/formula
+          path: dist/formula
           if-no-files-found: error
 
   publish:
