@@ -63,3 +63,11 @@ def executable(path: Path, content: str) -> Path:
 
 def passes(root: Path, environment: dict[str, str]) -> tuple[Pass, ...]:
     return read_passes(ledger_path(root, environment))
+
+
+NEW_CHANGELOG = (
+    "# Changelog\n\n"
+    "`curtains` writes each release's section from its commit messages when the release is cut.\n"
+    "Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while\n"
+    "one is present.\n\n"
+)

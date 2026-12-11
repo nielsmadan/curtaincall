@@ -99,7 +99,7 @@ def test_self_changelog_takes_the_next_entry_above_its_latest_release() -> None:
     assert heading is not None
     section = render_section("99.0.0", "2026-12-02", ("feat: next",))
     updated = insert_section(text, "99.0.0", section, config.changelog)
-    assert updated.startswith(f"# Changelog\n\n{section}\n{heading[0]}")
+    assert updated == f"{text[: heading.start()]}{section}\n{text[heading.start() :]}"
     assert extract_section(updated, "99.0.0", config.changelog) == "### Features\n\n- Next\n"
     assert extract_section(updated, heading[1], config.changelog) == extract_section(
         text, heading[1], config.changelog

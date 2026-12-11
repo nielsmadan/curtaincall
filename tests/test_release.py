@@ -30,7 +30,7 @@ from curtaincall.release import (
     release,
 )
 from curtaincall.stages import prepare
-from tests.helpers import commit_changelog, executable
+from tests.helpers import NEW_CHANGELOG, commit_changelog, executable
 
 pytestmark = pytest.mark.integration
 
@@ -1474,7 +1474,7 @@ def test_first_release_creates_the_changelog_in_a_subdirectory(
         clock=lambda: RELEASE_DAY,
     )
     assert git(repository, git_environment, "show", "v0.1.0:python/CHANGELOG.md") == (
-        "# Changelog\n\n## 0.1.0 - 2026-12-02\n\n### Features\n\n- Initial"
+        f"{NEW_CHANGELOG}## 0.1.0 - 2026-12-02\n\n### Features\n\n- Initial"
     )
 
 
@@ -1566,7 +1566,7 @@ def test_interactive_release_shows_and_writes_the_chosen_version(
     assert "Changelog entry for CHANGELOG.md:\n\n## 0.1.1 - 2026-12-02\n" in shown[0]
     assert "Changelog entry for CHANGELOG.md:\n\n## 0.3.0 - 2026-12-02\n" in shown[1]
     assert git(repository, git_environment, "show", "v0.3.0:CHANGELOG.md") == (
-        "# Changelog\n\n## 0.3.0 - 2026-12-02\n\n### Fixes\n\n- Improve"
+        f"{NEW_CHANGELOG}## 0.3.0 - 2026-12-02\n\n### Fixes\n\n- Improve"
     )
 
 

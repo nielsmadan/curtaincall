@@ -8,7 +8,12 @@ from curtaincall.errors import ReleaseError
 from curtaincall.models import ChangeCounts, Version
 from curtaincall.versions import classify, description, format_version
 
-_TITLE: Final = "# Changelog\n"
+_TITLE: Final = (
+    "# Changelog\n\n"
+    "`curtains` writes each release's section from its commit messages when the release is cut.\n"
+    "Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while\n"
+    "one is present.\n"
+)
 _NO_CHANGES: Final = "No user-facing changes."
 _BREAKING: Final = "Breaking changes"
 _FEATURES: Final = "Features"

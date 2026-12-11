@@ -2,6 +2,7 @@ import pytest
 
 from curtaincall.changelog import extract_section, insert_section, render_section
 from curtaincall.errors import ReleaseError
+from tests.helpers import NEW_CHANGELOG
 
 SECTION = "## 1.1.0 - 2026-12-02\n\n### Features\n\n- Add export\n"
 RELEASES = "## 1.0.0 - 2026-11-01\n\n### Fixes\n\n- Fix import\n"
@@ -54,7 +55,7 @@ def test_section_keeps_the_rest_of_the_subject_verbatim() -> None:
 
 
 def test_new_changelog_gets_a_title() -> None:
-    assert insert_section(None, "1.1.0", SECTION, "CHANGELOG.md") == f"# Changelog\n\n{SECTION}"
+    assert insert_section(None, "1.1.0", SECTION, "CHANGELOG.md") == f"{NEW_CHANGELOG}{SECTION}"
 
 
 def test_section_goes_above_the_newest_release() -> None:
@@ -65,7 +66,7 @@ def test_section_goes_above_the_newest_release() -> None:
 
 @pytest.mark.parametrize("text", ["", "\n  \n"])
 def test_blank_changelog_gets_a_title(text: str) -> None:
-    assert insert_section(text, "1.1.0", SECTION, "CHANGELOG.md") == f"# Changelog\n\n{SECTION}"
+    assert insert_section(text, "1.1.0", SECTION, "CHANGELOG.md") == f"{NEW_CHANGELOG}{SECTION}"
 
 
 def test_scope_ends_at_the_first_closing_parenthesis() -> None:

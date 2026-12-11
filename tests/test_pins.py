@@ -26,7 +26,7 @@ from curtaincall.models import (
 )
 from curtaincall.pins import parse_release, pin_stage, release_version, rewrite_references
 from curtaincall.release import release as run_release
-from tests.helpers import executable, git, tag, write_policy
+from tests.helpers import NEW_CHANGELOG, executable, git, tag, write_policy
 
 FAKE_GH = Path(__file__).with_name("fake_gh_releases.py")
 REPOSITORY = "o/tool"
@@ -893,6 +893,6 @@ def test_release_changelog_lists_the_pin_update(project: Project) -> None:
     project.commit_all("feat: add a changelog")
     project.release(clock=lambda: RELEASE_DAY)
     assert project.git("show", "v0.2.0:CHANGELOG.md") == (
-        "# Changelog\n\n## 0.2.0 - 2026-12-02\n\n"
+        f"{NEW_CHANGELOG}## 0.2.0 - 2026-12-02\n\n"
         "### Features\n\n- Add a changelog\n\n### Fixes\n\n- Update tool to 1.1.0"
     )
