@@ -4,6 +4,16 @@
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 2.5.0 - 2026-12-26
+
+### Features
+
+- Open new changelogs with a note that curtains writes them
+
+### Fixes
+
+- Pin the documented action to the release that has ci notes
+
 ## 2.4.0 - 2026-12-03
 
 ### Features
