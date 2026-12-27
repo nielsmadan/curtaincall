@@ -9,6 +9,7 @@ type Version = tuple[int, ...]
 type VersionParts = Literal[2, 3]
 type BumpKind = Literal["major", "minor", "patch"]
 type RefSnapshot = tuple[tuple[str, str], ...]
+type MovedBranchAction = Literal["merge", "fail"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +39,7 @@ class ReleaseConfig:
     sign: bool
     pins: tuple[str, ...]
     changelog: str | None
+    on_moved_branch: MovedBranchAction
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from curtaincall import push as push_module
 from curtaincall.errors import NothingToRelease, ReleaseCancelled, ReleaseError
 from curtaincall.git import git_command
 from curtaincall.inspection import inspect_repository
@@ -23,6 +24,7 @@ from curtaincall.models import (
     TagState,
 )
 from curtaincall.process import run_command
+from curtaincall.push import branch_action
 from curtaincall.release import (
     _report,
     _require_tools,
@@ -708,7 +710,7 @@ def test_atomic_rejection_and_nonatomic_control(
     marker = repository.parent / "hook-ran"
     update = remote / "hooks/update"
     update.write_text(
-        f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\nif sys.argv[1].startswith('refs/tags/'):\n Path({str(marker)!r}).write_text('rejected')\n sys.exit(1)\n"
+        f"#!{sys.executable}\nimport sys\nif sys.argv[1].startswith('refs/tags/'):\n open({str(marker)!r}, 'a').write('rejected\\n')\n sys.exit(1)\n"
     )
     update.chmod(0o755)
     before = remote_refs(repository, git_environment)
@@ -718,7 +720,7 @@ def test_atomic_rejection_and_nonatomic_control(
     prepared = git(repository, git_environment, "rev-parse", "HEAD")
     tag_object = git(repository, git_environment, "rev-parse", "refs/tags/v0.1.0")
     assert prepared != before_head
-    assert marker.read_text() == "rejected"
+    assert marker.read_text() == "rejected\n"
     assert remote_refs(repository, git_environment) == before
     assert git(repository, git_environment, "cat-file", "-t", tag_object) == "tag"
     with pytest.raises(ReleaseError, match=r"git push --no-follow-tags .* failed \(1\)"):
@@ -891,9 +893,9 @@ def test_historical_release_refs_revalidated_after_preparation(
     assert git(repository, git_environment, "tag", "--list") == "v0.1.0"
 
 
-def test_remote_branch_revalidated_after_preparation(
+def push_head_during_stage(
     repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
-) -> None:
+) -> tuple[str, str, ReleaseConfig]:
     initial = git(repository, git_environment, "rev-parse", "HEAD")
     (repository / "tracked.txt").write_text("before release")
     git(repository, git_environment, "commit", "-am", "fix: new change")
@@ -901,23 +903,520 @@ def test_remote_branch_revalidated_after_preparation(
     update = command(
         "import subprocess; subprocess.run(['git','push','origin','HEAD:refs/heads/main'],check=True)"
     )
-    policy = replace(config, stages=(replace(stage(), commands=(*stage().commands, update)),))
+    return initial, before, with_stage_command(config, update)
+
+
+def with_stage_command(config: ReleaseConfig, extra: tuple[str, ...]) -> ReleaseConfig:
+    return replace(config, stages=(replace(stage(), commands=(*stage().commands, extra)),))
+
+
+def remote_rev(repository: Path, environment: dict[str, str], revision: str) -> str:
+    remote = str(repository.parent / "remote.git")
+    return git(repository, environment, "--git-dir", remote, "rev-parse", revision)
+
+
+def test_remote_branch_revalidated_after_preparation(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    initial, before, policy = push_head_during_stage(repository, config, git_environment)
     with pytest.raises(
         ReleaseError, match=rf"origin's main moved from {initial[:12]} to {before[:12]}\)"
     ):
-        run_release(repository, policy, git_environment)
-    assert (
-        git(
-            repository,
-            git_environment,
-            "--git-dir",
-            str(repository.parent / "remote.git"),
-            "rev-parse",
-            "main",
-        )
-        == before
-    )
+        run_release(repository, replace(policy, on_moved_branch="fail"), git_environment)
+    assert remote_rev(repository, git_environment, "main") == before
     assert git(repository, git_environment, "tag", "--list") == ""
+
+
+def test_branch_moved_within_the_release_is_pushed_without_a_merge(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    _, before, policy = push_head_during_stage(repository, config, git_environment)
+    run_release(repository, policy, git_environment)
+    prepared = git(repository, git_environment, "rev-parse", "HEAD")
+    assert git(repository, git_environment, "rev-parse", "HEAD^") == before
+    assert remote_rev(repository, git_environment, "main") == prepared
+    assert remote_rev(repository, git_environment, "v0.1.0^{commit}") == prepared
+
+
+def concurrent_clone(repository: Path, environment: dict[str, str]) -> Path:
+    other = repository.parent / "other"
+    git(
+        repository,
+        environment,
+        "clone",
+        "--quiet",
+        str(repository.parent / "remote.git"),
+        str(other),
+    )
+    for setting, value in (
+        ("user.name", "Factory"),
+        ("user.email", "factory@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ):
+        git(other, environment, "config", setting, value)
+    return other
+
+
+def concurrent_commit(other: Path, environment: dict[str, str], path: str, content: str) -> str:
+    (other / path).write_text(content)
+    git(other, environment, "add", "--", path)
+    git(other, environment, "commit", "-m", f"feat: change {path}")
+    return git(other, environment, "rev-parse", "HEAD")
+
+
+def push_from(other: Path, revision: str = "HEAD", *, force: bool = False) -> tuple[str, ...]:
+    return (
+        "git",
+        "-C",
+        str(other),
+        "push",
+        "--quiet",
+        *(("--force",) if force else ()),
+        "origin",
+        f"{revision}:refs/heads/main",
+    )
+
+
+def parents(root: Path, environment: dict[str, str], revision: str) -> list[str]:
+    return git(root, environment, "rev-list", "--parents", "-n", "1", revision).split()[1:]
+
+
+def move_main_on_push(repository: Path, tips: list[str], *, tag: bool = False) -> Path:
+    remote = repository.parent / "remote.git"
+    counter = repository.parent / "pushes"
+    executable(
+        remote / "hooks/pre-receive",
+        f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+sys.stdin.read()
+counter = Path({str(counter)!r})
+count = int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(count + 1))
+tips = {tips!r}
+if count < len(tips):
+    env = {{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}}
+    git = ["git", "--git-dir", {str(remote)!r}, "update-ref"]
+    subprocess.run([*git, "refs/heads/main", tips[count]], check=True, env=env)
+    if {tag!r}:
+        subprocess.run([*git, "refs/tags/v0.1.0", tips[count]], check=True, env=env)
+""",
+    )
+    return counter
+
+
+def factory_tips(repository: Path, environment: dict[str, str], count: int) -> list[str]:
+    other = concurrent_clone(repository, environment)
+    tips = [
+        concurrent_commit(other, environment, "factory.txt", f"factory {n}\n") for n in range(count)
+    ]
+    git(other, environment, "push", "--quiet", "origin", "HEAD:refs/heads/side")
+    return tips
+
+
+@pytest.mark.parametrize(
+    ("same", "reviewed_in_tip", "tip_in_release", "action"),
+    [
+        (True, True, True, "push"),
+        (False, True, True, "push"),
+        (False, True, False, "merge"),
+        (False, False, True, "rewritten"),
+        (False, False, False, "rewritten"),
+    ],
+)
+def test_branch_action(
+    *, same: bool, reviewed_in_tip: bool, tip_in_release: bool, action: str
+) -> None:
+    tip = START_ID if same else MOVED_ID
+    assert (
+        branch_action(tip, START_ID, reviewed_in_tip=reviewed_in_tip, tip_in_release=tip_in_release)
+        == action
+    )
+
+
+@pytest.mark.parametrize("during_stage", [False, True])
+def test_moved_branch_is_merged_into_the_release(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+    during_stage: bool,
+) -> None:
+    other = concurrent_clone(repository, git_environment)
+    tip = concurrent_commit(other, git_environment, "factory.txt", "factory\n")
+    push = push_from(other)
+    policy = (
+        with_stage_command(config, push)
+        if during_stage
+        else replace(config, preflight=(push,), stages=(stage(),))
+    )
+    run_release(repository, policy, git_environment)
+    merge = remote_rev(repository, git_environment, "main")
+    released_commit = remote_rev(repository, git_environment, "v0.1.0^{commit}")
+    assert parents(repository, git_environment, merge) == [tip, released_commit]
+    assert git(repository, git_environment, "log", "-1", "--format=%s", merge) == (
+        "chore: merge release v0.1.0 into main"
+    )
+    assert git(repository, git_environment, "show", f"{released_commit}:tracked.txt") == "0.1.0"
+    assert git(repository, git_environment, "rev-parse", "HEAD") == merge
+    assert (repository / "factory.txt").read_text() == "factory\n"
+    assert not (repository / ".git/FETCH_HEAD").exists()
+    assert git(repository, git_environment, "status", "--porcelain") == ""
+    out = capsys.readouterr().out
+    assert f"Origin's main moved to {tip[:12]}; merging the release into it." in out
+    assert f"Pushed v0.1.0 at {released_commit}." in out
+    assert f"Origin's main moved during the release; pushed the merge {merge}." in out
+
+
+@pytest.mark.parametrize("policy_sign", [True, False])
+def test_moved_branch_merge_follows_signing(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str], policy_sign: bool
+) -> None:
+    signing_key(repository, git_environment)
+    if not policy_sign:
+        git(repository, git_environment, "config", "commit.gpgsign", "true")
+    other = concurrent_clone(repository, git_environment)
+    concurrent_commit(other, git_environment, "factory.txt", "factory\n")
+    run_release(
+        repository,
+        replace(config, preflight=(push_from(other),), stages=(stage(),), sign=policy_sign),
+        git_environment,
+    )
+    git(repository, git_environment, "verify-commit", "HEAD")
+    assert len(parents(repository, git_environment, "HEAD")) == 2
+
+
+def assert_release_kept_locally(repository: Path, environment: dict[str, str]) -> None:
+    assert "refs/tags/" not in remote_refs(repository, environment)
+    assert git(repository, environment, "rev-parse", "v0.1.0^{commit}") == git(
+        repository, environment, "rev-parse", "HEAD"
+    )
+    assert git(repository, environment, "status", "--porcelain") == ""
+
+
+def test_conflicting_moved_branch_stops_before_the_push(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    other = concurrent_clone(repository, git_environment)
+    tip = concurrent_commit(other, git_environment, "tracked.txt", "factory\n")
+    policy = replace(config, preflight=(push_from(other),), stages=(stage(),))
+    with pytest.raises(
+        ReleaseError,
+        match=rf"Merging the release into origin's main at {tip[:12]} conflicts in "
+        r"tracked\.txt\.\nCurtains did not push the release\. .*local tag v0\.1\.0",
+    ):
+        run_release(repository, policy, git_environment)
+    assert remote_rev(repository, git_environment, "main") == tip
+    assert_release_kept_locally(repository, git_environment)
+
+
+@pytest.mark.parametrize("rewind", [False, True])
+def test_rewritten_branch_stops_before_the_push(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str], rewind: bool
+) -> None:
+    other = concurrent_clone(repository, git_environment)
+    if rewind:
+        start = git(other, git_environment, "rev-parse", "HEAD")
+        concurrent_commit(other, git_environment, "factory.txt", "removed\n")
+        git(other, git_environment, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+        git(repository, git_environment, "pull", "--quiet", "--ff-only", "origin", "main")
+        tip, force = start, push_from(other, start, force=True)
+    else:
+        git(other, git_environment, "checkout", "--quiet", "--orphan", "rewrite")
+        tip = concurrent_commit(other, git_environment, "factory.txt", "factory\n")
+        force = push_from(other, force=True)
+    with pytest.raises(
+        ReleaseError,
+        match=rf"(?s)Origin's main was rewritten: {tip[:12]} no longer contains the reviewed "
+        r".*Curtains did not push the release\.",
+    ):
+        run_release(
+            repository, replace(config, preflight=(force,), stages=(stage(),)), git_environment
+        )
+    assert remote_rev(repository, git_environment, "main") == tip
+    assert_release_kept_locally(repository, git_environment)
+
+
+def test_branch_moving_during_the_push_is_merged_and_retried(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    [tip] = factory_tips(repository, git_environment, 1)
+    counter = move_main_on_push(repository, [tip])
+    run_release(repository, replace(config, stages=(stage(),)), git_environment)
+    merge = remote_rev(repository, git_environment, "main")
+    released_commit = remote_rev(repository, git_environment, "v0.1.0^{commit}")
+    assert parents(repository, git_environment, merge) == [tip, released_commit]
+    assert counter.read_text() == "2"
+    assert "Origin's main moved during the push; trying again." in capsys.readouterr().out
+
+
+def test_branch_that_keeps_moving_fails_after_three_attempts(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    tips = factory_tips(repository, git_environment, 3)
+    counter = move_main_on_push(repository, tips)
+    with pytest.raises(
+        ReleaseError,
+        match=r"(?s)remote outcome may be uncertain.*That attempt tried to set main to the merge",
+    ):
+        run_release(repository, replace(config, stages=(stage(),)), git_environment)
+    assert counter.read_text() == "3"
+    assert_release_kept_locally(repository, git_environment)
+
+
+def test_fail_policy_pushes_once(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    [tip] = factory_tips(repository, git_environment, 1)
+    counter = move_main_on_push(repository, [tip])
+    with pytest.raises(ReleaseError, match="remote outcome may be uncertain"):
+        run_release(
+            repository,
+            replace(config, stages=(stage(),), on_moved_branch="fail"),
+            git_environment,
+        )
+    assert counter.read_text() == "1"
+    assert remote_rev(repository, git_environment, "main") == tip
+
+
+def test_tag_published_by_someone_else_is_not_retried(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    [tip] = factory_tips(repository, git_environment, 1)
+    counter = move_main_on_push(repository, [tip], tag=True)
+    with pytest.raises(ReleaseError, match="remote outcome may be uncertain"):
+        run_release(repository, replace(config, stages=(stage(),)), git_environment)
+    assert counter.read_text() == "1"
+    assert "trying again" not in capsys.readouterr().out
+
+
+def test_branch_deleted_before_the_push_stops_the_release(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
+) -> None:
+    remote = repository.parent / "remote.git"
+    hook(
+        repository,
+        "reference-transaction",
+        "import os, subprocess, sys\n"
+        "lines = sys.stdin.read()\n"
+        "if sys.argv[1] == 'committed' and 'refs/tags/v0.1.0' in lines:\n"
+        "    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}\n"
+        f"    subprocess.run(['git', '--git-dir', {str(remote)!r}, 'update-ref', '-d',"
+        " 'refs/heads/main'], check=True, env=env)",
+    )
+    with pytest.raises(
+        ReleaseError,
+        match=r"Origin has no main branch\.\nCurtains did not push the release\.",
+    ):
+        run_release(repository, replace(config, stages=(stage(),)), git_environment)
+    assert_release_kept_locally(repository, git_environment)
+
+
+@pytest.mark.parametrize(
+    ("target", "failure", "moved"),
+    [
+        ("_remote", KeyboardInterrupt(), False),
+        ("_merge_commit", KeyboardInterrupt(), True),
+        ("_remote", ReleaseError("ls-remote broke"), False),
+    ],
+)
+def test_failure_before_the_push_keeps_the_release_locally(  # noqa: PLR0913
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    target: str,
+    failure: BaseException,
+    moved: bool,
+) -> None:
+    def failing(*_: object, **__: object) -> None:
+        raise failure
+
+    monkeypatch.setattr(f"curtaincall.push.{target}", failing)
+    preflight: tuple[tuple[str, ...], ...] = ()
+    if moved:
+        other = concurrent_clone(repository, git_environment)
+        concurrent_commit(other, git_environment, "factory.txt", "factory\n")
+        preflight = (push_from(other),)
+    error = raised_by(
+        lambda: run_release(
+            repository, replace(config, preflight=preflight, stages=(stage(),)), git_environment
+        )
+    )
+    if isinstance(failure, KeyboardInterrupt):
+        assert isinstance(error, ReleaseCancelled)
+        assert error.left_changes
+        assert str(error).startswith("Release cancelled before the push. ")
+    else:
+        assert isinstance(error, ReleaseError)
+        assert str(error).startswith("ls-remote broke\nCurtains did not push the release. ")
+    assert "local tag v0.1.0" in str(error)
+    assert_release_kept_locally(repository, git_environment)
+
+
+def test_rewind_between_the_read_and_the_push_is_refused(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = git(repository, git_environment, "rev-parse", "HEAD")
+    (repository / "tracked.txt").write_text("reviewed")
+    git(repository, git_environment, "commit", "-am", "fix: reviewed change")
+    git(repository, git_environment, "push", "--quiet", "origin", "HEAD:refs/heads/main")
+    remote = str(repository.parent / "remote.git")
+    real = push_module._branch_commit
+    rewound: list[str] = []
+
+    def rewind_after_read(*args: object, **kwargs: object) -> str:
+        commit = real(*args, **kwargs)  # type: ignore[arg-type]
+        if not rewound:
+            rewound.append(start)
+            git(
+                repository,
+                git_environment,
+                "--git-dir",
+                remote,
+                "update-ref",
+                "refs/heads/main",
+                start,
+            )
+        return commit
+
+    monkeypatch.setattr("curtaincall.push._branch_commit", rewind_after_read)
+    with pytest.raises(ReleaseError, match=r"(?s)Origin's main was rewritten.*did not push"):
+        run_release(repository, replace(config, stages=(stage(),)), git_environment)
+    assert remote_rev(repository, git_environment, "main") == start
+    assert_release_kept_locally(repository, git_environment)
+
+
+def test_fast_forward_skips_a_switched_branch(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    real = push_module._branch_commit
+
+    def switch_after_merge(*args: object, **kwargs: object) -> str:
+        commit = real(*args, **kwargs)  # type: ignore[arg-type]
+        git(repository, git_environment, "switch", "--quiet", "-c", "elsewhere")
+        return commit
+
+    monkeypatch.setattr("curtaincall.push._branch_commit", switch_after_merge)
+    other = concurrent_clone(repository, git_environment)
+    concurrent_commit(other, git_environment, "factory.txt", "factory\n")
+    run_release(
+        repository,
+        replace(config, preflight=(push_from(other),), stages=(stage(),)),
+        git_environment,
+    )
+    released_commit = remote_rev(repository, git_environment, "v0.1.0^{commit}")
+    assert git(repository, git_environment, "rev-parse", "elsewhere") == released_commit
+    assert git(repository, git_environment, "rev-parse", "main") == released_commit
+    assert "Could not fast-forward the local main" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_rejected_push_without_a_move_is_not_retried(
+    repository: Path, config: ReleaseConfig, git_environment: dict[str, str], delete: bool
+) -> None:
+    remote = repository.parent / "remote.git"
+    counter = repository.parent / "pushes"
+    executable(
+        remote / "hooks/pre-receive",
+        f"""#!{sys.executable}
+import os, subprocess, sys
+from pathlib import Path
+sys.stdin.read()
+counter = Path({str(counter)!r})
+counter.write_text(str(int(counter.read_text()) + 1 if counter.exists() else 1))
+if {delete!r}:
+    env = {{k: v for k, v in os.environ.items() if not k.startswith("GIT_")}}
+    subprocess.run(["git", "--git-dir", {str(remote)!r}, "update-ref", "-d", "refs/heads/main"],
+                   check=True, env=env)
+sys.exit(1)
+""",
+    )
+    with pytest.raises(ReleaseError, match="remote outcome may be uncertain"):
+        run_release(repository, replace(config, stages=(stage(),)), git_environment)
+    assert counter.read_text() == "1"
+
+
+def test_interrupt_during_the_push_is_not_retried(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    [tip] = factory_tips(repository, git_environment, 1)
+    remote = str(repository.parent / "remote.git")
+    pushes = []
+    real = git_command
+
+    def interrupted_push(root: Path, argv: tuple[str, ...], *args: object, **kwargs: object) -> str:
+        if argv[0] == "push":
+            pushes.append(argv)
+            git(
+                repository,
+                git_environment,
+                "--git-dir",
+                remote,
+                "update-ref",
+                "refs/heads/main",
+                tip,
+            )
+            raise KeyboardInterrupt
+        return real(root, argv, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("curtaincall.push.git_command", interrupted_push)
+    with pytest.raises(ReleaseError, match="remote outcome may be uncertain"):
+        run_release(repository, replace(config, stages=(stage(),)), git_environment)
+    assert len(pushes) == 1
+
+
+def test_failed_fast_forward_after_a_merged_push_is_reported(
+    repository: Path,
+    config: ReleaseConfig,
+    git_environment: dict[str, str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    hook(
+        repository,
+        "reference-transaction",
+        "import subprocess, sys\n"
+        "if sys.argv[1] == 'prepared':\n"
+        "    for line in sys.stdin.read().splitlines():\n"
+        "        _, new, ref = line.split()\n"
+        "        if ref == 'refs/heads/main':\n"
+        "            out = subprocess.run(['git', 'rev-list', '--parents', '-n', '1', new],"
+        " capture_output=True, text=True).stdout.split()\n"
+        "            if len(out) > 2:\n"
+        "                sys.exit(1)",
+    )
+    other = concurrent_clone(repository, git_environment)
+    concurrent_commit(other, git_environment, "factory.txt", "factory\n")
+    run_release(
+        repository,
+        replace(config, preflight=(push_from(other),), stages=(stage(),)),
+        git_environment,
+    )
+    merge = remote_rev(repository, git_environment, "main")
+    assert len(parents(repository, git_environment, merge)) == 2
+    assert git(repository, git_environment, "rev-parse", "HEAD") == remote_rev(
+        repository, git_environment, "v0.1.0^{commit}"
+    )
+    captured = capsys.readouterr()
+    assert f"Could not fast-forward the local main to the pushed merge {merge[:12]}" in captured.err
+    assert "Version tag pushed." in captured.out
 
 
 def test_unsupported_atomic_push_preserves_artifacts(

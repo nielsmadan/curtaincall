@@ -73,6 +73,8 @@ def test_config_is_immutable(config: ReleaseConfig) -> None:
         ({"draft": True}, "draft: true requires repository"),
         ({"sign": 1}, "sign"),
         ({"sign": "true"}, "sign"),
+        ({"on_moved_branch": "rebase"}, r'^policy\.on_moved_branch: expected "merge" or "fail"$'),
+        ({"on_moved_branch": False}, r"^policy\.on_moved_branch: expected"),
         ({"suggest": []}, "suggest"),
         ({"suggest": None}, "suggest"),
         ({"stages": [{}]}, "stages"),
@@ -263,6 +265,7 @@ def test_tag_policy_reads_only_tag_and_publication_fields(tmp_path: Path) -> Non
         "o/n",
     )
     assert policy.stages == ()
+    assert policy.on_moved_branch == "merge"
 
 
 STAGE = {"files": ["version.txt"], "commands": [["bump"]], "message": "chore: release"}
@@ -386,3 +389,12 @@ def test_policy_pins(tmp_path: Path) -> None:
         json.dumps({"name": "Example", "initial_version": "0.1.0", "pins": ["tool", "other_2"]})
     )
     assert load_config(path).pins == ("tool", "other_2")
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"), [({}, "merge"), ({"on_moved_branch": "fail"}, "fail")]
+)
+def test_moved_branch_policy(tmp_path: Path, extra: dict[str, object], expected: str) -> None:
+    path = tmp_path / "release.json"
+    path.write_text(json.dumps({"name": "Example", "initial_version": "0.1.0", **extra}))
+    assert load_config(path).on_moved_branch == expected

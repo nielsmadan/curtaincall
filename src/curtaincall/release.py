@@ -11,7 +11,12 @@ from typing import Final
 from urllib.parse import quote, urlencode
 
 from curtaincall.changelog import Changelog
-from curtaincall.errors import NothingToRelease, ReleaseCancelled, ReleaseError, short_id
+from curtaincall.errors import (
+    NothingToRelease,
+    ReleaseCancelled,
+    ReleaseError,
+    short_id,
+)
 from curtaincall.git import (
     BRANCH_REFS,
     PEELED,
@@ -40,6 +45,7 @@ from curtaincall.models import (
 from curtaincall.pins import pending_updates, pin_message, pin_stage
 from curtaincall.preflight import Preflight
 from curtaincall.process import run_command
+from curtaincall.push import Release, fast_forward, push_release
 from curtaincall.stages import prepare
 from curtaincall.versions import (
     classify,
@@ -78,12 +84,18 @@ def _remote_label(ref: str) -> str:
     return f"origin's {ref.removeprefix(BRANCH_REFS)}"
 
 
-def _unpeeled(refs: RefSnapshot) -> dict[str, str]:
-    return {ref: object_id for ref, object_id in refs if not ref.endswith(PEELED)}
+def _unpeeled(refs: RefSnapshot, ignored: str | None) -> dict[str, str]:
+    return {
+        ref: object_id for ref, object_id in refs if not ref.endswith(PEELED) and ref != ignored
+    }
 
 
 def _state_changes(
-    reviewed: RepositorySnapshot, current: RepositorySnapshot, head: str
+    reviewed: RepositorySnapshot,
+    current: RepositorySnapshot,
+    head: str,
+    *,
+    ignored: str | None = None,
 ) -> list[str]:
     return [
         *(
@@ -93,7 +105,9 @@ def _state_changes(
         ),
         *(["origin's URL changed"] if current.origin != reviewed.origin else []),
         *_ref_changes(
-            _unpeeled(reviewed.remote_refs), _unpeeled(current.remote_refs), _remote_label
+            _unpeeled(reviewed.remote_refs, ignored),
+            _unpeeled(current.remote_refs, ignored),
+            _remote_label,
         ),
         *_ref_changes(
             {tag.name: tag.object_id for tag in reviewed.local_tags},
@@ -103,19 +117,30 @@ def _state_changes(
     ]
 
 
-def _require_reviewed(reviewed: RepositorySnapshot, current: RepositorySnapshot, head: str) -> None:
-    changes = _state_changes(reviewed, current, head)
+def _revalidate(
+    root: Path,
+    config: ReleaseConfig,
+    reviewed: RepositorySnapshot,
+    head: str,
+    environment: Mapping[str, str],
+) -> None:
+    ignored = branch_ref(config.branch) if config.on_moved_branch == "merge" else None
+    _require_reviewed(reviewed, inspect_snapshot(root, config, environment), head, ignored=ignored)
+
+
+def _require_reviewed(
+    reviewed: RepositorySnapshot,
+    current: RepositorySnapshot,
+    head: str,
+    *,
+    ignored: str | None,
+) -> None:
+    changes = _state_changes(reviewed, current, head, ignored=ignored)
     if changes:
         raise ReleaseError(
             f"The reviewed repository state changed ({'; '.join(changes)}); "
             "inspect it and start a new release."
         )
-
-
-@dataclass(frozen=True, slots=True)
-class _Prepared:
-    commit: str
-    tag_object: str
 
 
 def _require_tools(root: Path, config: ReleaseConfig, environment: Mapping[str, str]) -> None:
@@ -289,32 +314,6 @@ def _create_tag(
     return tag_object
 
 
-def _push(
-    root: Path, origin: str, targets: Mapping[str, str], environment: Mapping[str, str]
-) -> None:
-    try:
-        git_command(
-            root,
-            (
-                "push",
-                "--no-verify",
-                "--atomic",
-                "--no-follow-tags",
-                "--recurse-submodules=no",
-                "--",
-                origin,
-                *(f"{object_id}:{ref}" for ref, object_id in targets.items()),
-            ),
-            environment,
-            capture=False,
-        )
-    except (ReleaseError, KeyboardInterrupt) as error:
-        raise ReleaseError(
-            f"{error}\nPublication failed; local commits and tag are preserved. "
-            "The remote outcome may be uncertain: inspect remote refs before taking further action."
-        ) from error
-
-
 def _preflight_after_pins(preflight: Preflight) -> None:
     head = head_commit(preflight.root, preflight.environment)
     try:
@@ -356,14 +355,15 @@ def _prepare_and_tag(
     version: Version,
     environment: Mapping[str, str],
     prepare_release: Callable[[], None],
-) -> _Prepared:
+) -> Release:
     tag = release_tag(config, version)
     try:
         prepare_release()
         prepared = head_commit(root, environment)
-        _require_reviewed(reviewed, inspect_snapshot(root, config, environment), prepared)
-        return _Prepared(
+        _revalidate(root, config, reviewed, prepared, environment)
+        return Release(
             prepared,
+            tag,
             _create_tag(root, sign=config.sign, head=prepared, tag=tag, environment=environment),
         )
     except (KeyboardInterrupt, ReleaseError) as error:
@@ -379,8 +379,10 @@ def _prepare_and_tag(
         raise ReleaseError(f"{error}\nCurtains did not push the release. {description}") from error
 
 
-def _report(config: ReleaseConfig, tag: str, head: str) -> None:
+def _report(config: ReleaseConfig, tag: str, head: str, *, merge: str | None = None) -> None:
     print(f"Pushed {tag} at {head}.")
+    if merge is not None:
+        print(f"Origin's {config.branch} moved during the release; pushed the merge {merge}.")
     print(config.success_message)
     if config.repository is not None:
         base = github_url(config.repository)
@@ -467,7 +469,7 @@ def release(
         return
     _check(changelog, version)
     snapshot = reviewed.snapshot
-    _require_reviewed(snapshot, inspect_snapshot(root, config, environment), snapshot.head)
+    _revalidate(root, config, snapshot, snapshot.head, environment)
 
     def prepare_release() -> None:
         for update in pins.updates:
@@ -484,11 +486,27 @@ def release(
         )
 
     prepared = _prepare_and_tag(root, config, snapshot, version, environment, prepare_release)
-    tag = release_tag(config, version)
-    _push(
+
+    def not_pushed() -> str:
+        return describe_leftovers(
+            collect_leftovers(
+                root,
+                branch=config.branch,
+                start=snapshot.head,
+                tag=prepared.tag,
+                environment=environment,
+            )
+        )
+
+    merge = push_release(
         root,
         snapshot.origin,
-        {branch_ref(config.branch): prepared.commit, tag_ref(tag): prepared.tag_object},
+        config,
+        prepared,
         environment,
+        reviewed_tip=dict(snapshot.remote_refs)[branch_ref(config.branch)],
+        not_pushed=not_pushed,
     )
-    _report(config, tag, prepared.commit)
+    if merge is not None:
+        fast_forward(root, config, environment, release_commit=prepared.commit, merge=merge)
+    _report(config, prepared.tag, prepared.commit, merge=merge)

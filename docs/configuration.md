@@ -30,7 +30,8 @@ Required-tool lookup uses the same root as command execution: relative `PATH` en
 | `repository` | Optional GitHub `owner/name`; requires origin identity to match exactly. |
 | `workflow` | Optional `.yml`/`.yaml` filename; requires `repository`. Prints an asynchronous workflow link. |
 | `draft` | Boolean; `false`. `true` requires `repository`: `curtains ci publish` leaves a complete draft for review, and the release command prints a draft review link. |
-| `sign` | Boolean; `false`. `true` signs preparation commits (`git commit --gpg-sign`) and the release tag (`git tag --sign`) with the configured Git signing key. A real run first signs a throwaway commit object, before preflight checks and stages run, so a missing or unusable key fails early; any later signing failure still stops the release before the push. `false` leaves signing to Git's `commit.gpgSign` and `tag.gpgSign`. |
+| `sign` | Boolean; `false`. `true` signs preparation commits (`git commit --gpg-sign`) and the release tag (`git tag --sign`), and any merge into a moved release branch, with the configured Git signing key. A real run first signs a throwaway commit object, before preflight checks and stages run, so a missing or unusable key fails early; any later signing failure still stops the release before the push. `false` leaves signing to Git's `commit.gpgSign` and `tag.gpgSign`. |
+| `on_moved_branch` | `"merge"` or `"fail"`; `"merge"`. What happens when origin's release branch moves during a release: `merge` merges the release into the moved branch and pushes the merge to the branch, leaving the tag on the release commit; `fail` stops the release. See [Before running](release.md#before-running). |
 
 Every command is a nonempty array of strings. The executable must be nonempty; later arguments may be empty. NUL is rejected. There are no shell command strings. `preflight` and `suggest` arguments are literal, with no interpolation.
 

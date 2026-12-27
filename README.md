@@ -1,6 +1,6 @@
 # Curtaincall
 
-`curtains` is a small command-line tool for cutting releases from your own machine. It reads a release policy checked into the repository and, based on your commit history, proposes the next version. It then runs your checks and preparation steps, commits the result and pushes the release commit together with an annotated tag in one atomic push. A companion GitHub Action takes over once the tag lands: it validates the tag and publishes the GitHub release.
+`curtains` is a small command-line tool for cutting releases from your own machine. It reads a release policy checked into the repository and, based on your commit history, proposes the next version. It then runs your checks and preparation steps, commits the result and pushes it together with an annotated tag in one atomic push, merging the release into the branch if it moved in the meantime. A companion GitHub Action takes over once the tag lands: it validates the tag and publishes the GitHub release.
 
 It's an internal tool. I built it to replace the one-off release scripts I had in each of my projects, and those projects are its main users. The code is public and MIT-licensed, so anyone can use it.
 

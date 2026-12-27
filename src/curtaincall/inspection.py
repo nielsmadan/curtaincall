@@ -122,16 +122,9 @@ def _tag_list(config: ReleaseConfig, names: set[str]) -> str:
     return name_list(sorted(names, key=lambda name: tag_version(config, name) or ()))
 
 
-def _validate_history(
-    root: Path,
-    config: ReleaseConfig,
-    tags: tuple[TagState, ...],
-    refs: RefSnapshot,
-    environment: Mapping[str, str],
-) -> str:
-    branch = dict(refs).get(branch_ref(config.branch))
-    if branch is None:
-        raise ReleaseError(f"Origin has no {config.branch} branch.")
+def _require_contained_branch(
+    root: Path, config: ReleaseConfig, branch: str, environment: Mapping[str, str]
+) -> None:
     present = git_process(root, ("cat-file", "-e", f"{branch}^{{commit}}"), environment)
     if present.code:
         raise ReleaseError(
@@ -143,6 +136,18 @@ def _validate_history(
             f"HEAD does not contain origin's {config.branch} ({short_id(branch)}); "
             f"integrate origin/{config.branch} before releasing."
         )
+
+
+def _validate_history(
+    root: Path,
+    config: ReleaseConfig,
+    tags: tuple[TagState, ...],
+    refs: RefSnapshot,
+    environment: Mapping[str, str],
+) -> str:
+    branch = dict(refs).get(branch_ref(config.branch))
+    if branch is None:
+        raise ReleaseError(f"Origin has no {config.branch} branch.")
     remote = tag_targets(refs)
     local = {tag.name: tag for tag in tags}
     if remote.keys() != local.keys():
@@ -194,6 +199,7 @@ def inspect_repository(
     root: Path, config: ReleaseConfig, environment: Mapping[str, str]
 ) -> ReleaseState:
     snapshot, remote_branch = _inspect(root, config, environment)
+    _require_contained_branch(root, config, remote_branch, environment)
     head = snapshot.head
     latest_tag = max(snapshot.local_tags, key=lambda tag: tag.version, default=None)
     revision_range = "HEAD"

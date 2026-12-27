@@ -8,6 +8,7 @@ from typing import Final, cast
 from curtaincall.errors import ReleaseError
 from curtaincall.models import (
     Command,
+    MovedBranchAction,
     Pin,
     PinAsset,
     PinReference,
@@ -60,6 +61,13 @@ def _boolean(obj: dict[str, object], key: str) -> bool:
     if not isinstance(value, bool):
         raise ReleaseError(f"policy.{key}: expected a boolean")
     return value
+
+
+def _moved_branch(obj: dict[str, object]) -> MovedBranchAction:
+    value = obj.get("on_moved_branch", "merge")
+    if value in ("merge", "fail"):
+        return value
+    raise ReleaseError('policy.on_moved_branch: expected "merge" or "fail"')
 
 
 def _array(value: object, context: str) -> list[object]:
@@ -326,6 +334,7 @@ def load_config(path: Path) -> ReleaseConfig:
         sign=_boolean(obj, "sign"),
         pins=_pin_names(obj.get("pins", []), "policy.pins"),
         changelog=tag.changelog,
+        on_moved_branch=_moved_branch(obj),
     )
 
 
@@ -349,6 +358,7 @@ def load_tag_policy(path: Path) -> ReleaseConfig:
         sign=False,
         pins=(),
         changelog=tag.changelog,
+        on_moved_branch="merge",
     )
 
 

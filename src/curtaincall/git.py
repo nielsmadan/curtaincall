@@ -100,6 +100,13 @@ def is_ancestor(root: Path, ancestor: str, descendant: str, environment: Mapping
     return result.code == 0
 
 
+def signs_commits(root: Path, environment: Mapping[str, str], *, sign: bool) -> bool:
+    if sign:
+        return True
+    result = git_process(root, ("config", "--type=bool", "--get", "commit.gpgSign"), environment)
+    return result.code == 0 and result.stdout.strip() == "true"
+
+
 def tag_names(root: Path, environment: Mapping[str, str]) -> list[str]:
     return git_command(
         root, ("for-each-ref", "--format=%(refname:strip=2)", TAG_REFS), environment
