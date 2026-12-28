@@ -4,6 +4,12 @@
 Don't edit this file by hand or add an `Unreleased` section; `curtains` refuses to release while
 one is present.
 
+## 2.6.0 - 2026-12-28
+
+### Features
+
+- Merge the release into a moved branch instead of failing
+
 ## 2.5.0 - 2026-12-26
 
 ### Features
