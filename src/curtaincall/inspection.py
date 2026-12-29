@@ -41,7 +41,7 @@ def _is_rewritten(setting: str, origin: str) -> bool:
     )
 
 
-def _origin(root: Path, config: ReleaseConfig, environment: Mapping[str, str]) -> str:
+def validate_origin(root: Path, config: ReleaseConfig, environment: Mapping[str, str]) -> str:
     fetch = git_command(root, ("remote", "get-url", "--all", "origin"), environment).splitlines()
     push = git_command(
         root, ("remote", "get-url", "--push", "--all", "origin"), environment
@@ -72,7 +72,7 @@ def tag_states(selected: list[tuple[str, str, Version]], batch_output: str) -> t
     return tuple(tags)
 
 
-def _local_tags(
+def local_release_tags(
     root: Path, config: ReleaseConfig, environment: Mapping[str, str]
 ) -> tuple[TagState, ...]:
     output = git_command(
@@ -104,7 +104,7 @@ def _is_release_ref(config: ReleaseConfig, ref: str) -> bool:
     )
 
 
-def _remote_refs(
+def remote_release_refs(
     root: Path, origin: str, config: ReleaseConfig, environment: Mapping[str, str]
 ) -> RefSnapshot:
     output = git_command(
@@ -138,12 +138,10 @@ def _require_contained_branch(
         )
 
 
-def _validate_history(
-    root: Path,
+def validate_tag_history(
     config: ReleaseConfig,
     tags: tuple[TagState, ...],
     refs: RefSnapshot,
-    environment: Mapping[str, str],
 ) -> str:
     branch = dict(refs).get(branch_ref(config.branch))
     if branch is None:
@@ -163,42 +161,83 @@ def _validate_history(
     return branch
 
 
-def _inspect(
-    root: Path, config: ReleaseConfig, environment: Mapping[str, str]
-) -> tuple[RepositorySnapshot, str]:
-    validate_paths(root, config)
+def _current_branch(
+    root: Path,
+    config: ReleaseConfig,
+    environment: Mapping[str, str],
+    *,
+    expected_branch: str | None,
+    candidate: bool,
+) -> str:
     ref = head_ref(root, environment)
     if ref is None:
+        if candidate:
+            raise ReleaseError("Release preparation requires a candidate branch; HEAD is detached.")
         raise ReleaseError(f"Release requires branch {config.branch}; HEAD is detached.")
     branch = ref.removeprefix(BRANCH_REFS)
-    if branch != config.branch:
-        raise ReleaseError(f"Release requires branch {config.branch}; current branch is {branch}.")
+    if candidate:
+        if branch == config.branch:
+            raise ReleaseError(
+                f"Release preparation requires a candidate branch other than {config.branch}; "
+                f"current branch is {branch}."
+            )
+        if expected_branch is not None and branch != expected_branch:
+            raise ReleaseError(
+                f"Release preparation requires branch {expected_branch}; current branch is {branch}."
+            )
+        return branch
+    target = config.branch if expected_branch is None else expected_branch
+    if branch != target:
+        raise ReleaseError(f"Release requires branch {target}; current branch is {branch}.")
+    return branch
+
+
+def _inspect(
+    root: Path,
+    config: ReleaseConfig,
+    environment: Mapping[str, str],
+    *,
+    expected_branch: str | None = None,
+    candidate: bool = False,
+) -> tuple[RepositorySnapshot, str, str]:
+    validate_paths(root, config)
+    branch = _current_branch(
+        root, config, environment, expected_branch=expected_branch, candidate=candidate
+    )
     head = resolve_revision(root, "HEAD^{commit}", environment)
     if head is None:
-        raise ReleaseError(f"Release requires a commit on {config.branch}; the branch has none.")
+        raise ReleaseError(f"Release requires a commit on {branch}; the branch has none.")
     if is_shallow(root, environment):
         raise ReleaseError("Release requires a complete, non-shallow repository.")
     if changed_paths(root, environment):
         raise ReleaseError(
             "Release requires a clean worktree and index, including untracked files."
         )
-    origin = _origin(root, config, environment)
-    tags = _local_tags(root, config, environment)
-    refs = _remote_refs(root, origin, config, environment)
-    remote_branch = _validate_history(root, config, tags, refs, environment)
-    return RepositorySnapshot(head, origin, refs, tags), remote_branch
+    origin = validate_origin(root, config, environment)
+    tags = local_release_tags(root, config, environment)
+    refs = remote_release_refs(root, origin, config, environment)
+    remote_branch = validate_tag_history(config, tags, refs)
+    return RepositorySnapshot(head, origin, refs, tags), remote_branch, branch
 
 
 def inspect_snapshot(
-    root: Path, config: ReleaseConfig, environment: Mapping[str, str]
+    root: Path,
+    config: ReleaseConfig,
+    environment: Mapping[str, str],
+    *,
+    branch: str | None = None,
 ) -> RepositorySnapshot:
-    return _inspect(root, config, environment)[0]
+    candidate = branch is not None and branch != config.branch
+    return _inspect(root, config, environment, expected_branch=branch, candidate=candidate)[0]
 
 
-def inspect_repository(
-    root: Path, config: ReleaseConfig, environment: Mapping[str, str]
+def _release_state(
+    root: Path,
+    config: ReleaseConfig,
+    snapshot: RepositorySnapshot,
+    remote_branch: str,
+    environment: Mapping[str, str],
 ) -> ReleaseState:
-    snapshot, remote_branch = _inspect(root, config, environment)
     _require_contained_branch(root, config, remote_branch, environment)
     head = snapshot.head
     latest_tag = max(snapshot.local_tags, key=lambda tag: tag.version, default=None)
@@ -230,3 +269,17 @@ def inspect_repository(
     return ReleaseState(
         snapshot, None if latest_tag is None else latest_tag.version, messages, ahead
     )
+
+
+def inspect_repository(
+    root: Path, config: ReleaseConfig, environment: Mapping[str, str]
+) -> ReleaseState:
+    snapshot, remote_branch, _ = _inspect(root, config, environment)
+    return _release_state(root, config, snapshot, remote_branch, environment)
+
+
+def inspect_candidate(
+    root: Path, config: ReleaseConfig, environment: Mapping[str, str]
+) -> tuple[ReleaseState, str]:
+    snapshot, remote_branch, branch = _inspect(root, config, environment, candidate=True)
+    return _release_state(root, config, snapshot, remote_branch, environment), branch

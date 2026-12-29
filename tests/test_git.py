@@ -14,7 +14,12 @@ from curtaincall.git import (
     matches_repository,
     resolve_location,
 )
-from curtaincall.inspection import _local_tags, _origin, inspect_repository, tag_states
+from curtaincall.inspection import (
+    inspect_repository,
+    local_release_tags,
+    tag_states,
+    validate_origin,
+)
 from curtaincall.models import Command, ReleaseConfig
 from curtaincall.process import ProcessResult, command_environment
 from curtaincall.versions import make_proposal
@@ -243,7 +248,10 @@ def test_repository_identity_accepts_exact_forms_without_network(
     repository: Path, git_environment: dict[str, str], config: ReleaseConfig, url: str
 ) -> None:
     git(repository, git_environment, "remote", "set-url", "origin", url)
-    assert _origin(repository, replace(config, repository="owner/repo"), git_environment) == url
+    assert (
+        validate_origin(repository, replace(config, repository="owner/repo"), git_environment)
+        == url
+    )
 
 
 def test_missing_remote_branch(
@@ -452,7 +460,7 @@ def test_historical_tags_are_peeled_in_one_batch(
         return git_command(root, argv, environment, capture=capture, input_data=input_data)
 
     monkeypatch.setattr("curtaincall.inspection.git_command", record)
-    tags = _local_tags(repository, config, git_environment)
+    tags = local_release_tags(repository, config, git_environment)
     assert len(tags) == 32
     assert {tag.commit_id for tag in tags} == {head}
     assert next(tag for tag in tags if tag.name == "v0.1.0").object_id != head
@@ -470,7 +478,7 @@ def test_tag_batch_rejects_unavailable_commit(
     if target == "missing":
         (repository / ".git/objects" / oid[:2] / oid[2:]).unlink()
     with pytest.raises(ReleaseError, match=r"v0\.1\.0 does not resolve to an available commit"):
-        _local_tags(repository, config, git_environment)
+        local_release_tags(repository, config, git_environment)
 
 
 @pytest.mark.parametrize(

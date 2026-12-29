@@ -96,6 +96,33 @@ class ReleaseRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class FinalizeRequest:
+    tag: str
+    commit: str
+    prepared: str | None
+    dry_run: bool
+    yes: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedRelease:
+    tag: str
+    version: str
+    policy: str
+    branch: str
+    candidate_branch: str
+    origin_digest: str
+    repository: str | None
+    sign: bool
+    reviewed_branch_tip: str
+    prepared_commit: str
+    prepared_tree: str
+    latest_tag: str | None
+    latest_commit: str | None
+    prepared_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class PinAsset:
     name: str
     digest: str

@@ -71,6 +71,42 @@ The entry goes above the newest `## ` section, so older entries stay exactly as 
 
 Dry runs and interactive runs print the entry under `Changelog entry for PATH:` before confirmation, including for a version typed at the prompt.
 
+## Protected branches: two-step releases
+
+When the configured release branch accepts pull requests but rejects direct pushes, split the release into local preparation and tag-only finalization. The default one-step `curtains` command stays unchanged.
+
+1. **Prepare on a candidate branch:** check out a clean branch other than the configured release branch, based on `origin/<branch>`, and run:
+
+   ```sh
+   curtains prepare [patch|minor|major|VERSION] [--config PATH] [--directory DIR] [--dry-run] [--yes] [--keep-pins] [--recheck]
+   ```
+
+   `prepare` runs the same version selection, pin lookup and stages, preflight (including deferred preflight), tool/signing checks, stage integrity checks and changelog generation as a direct release. Unlike a direct release with `on_moved_branch: "merge"`, `prepare` stops if `origin/<branch>` moves during preflight or preparation because two-step finalization requires an exact tree match. It commits the preparation stages on the candidate branch, creates no tag, never pushes, and records the prepared release identity (tag, version, policy path, release branch, candidate branch, SHA-256 digest of the validated origin destination, configured repository, signing requirement, reviewed release-branch tip, prepared commit and tree SHAs, previous latest release tag and commit, and timestamp) in `prepared.json` under `curtains/` in Git's common directory, serialized with an advisory file lock. `--dry-run` is read-only and skips checks, preparation and recording.
+
+2. **Review and merge the pull request:** push the candidate branch, open a pull request, and merge it into the configured release branch through your normal review process. A squash merge or rebase that changes the commit SHA is supported as long as the merged commit's complete Git tree matches the prepared candidate commit.
+
+3. **Finalize the tag on the merged commit:** once the pull request is merged, note the full 40- or 64-character merged commit SHA and run:
+
+   ```sh
+   curtains finalize TAG COMMIT [--prepared CANDIDATE_COMMIT] [--config PATH] [--directory DIR] [--dry-run] [--yes]
+   ```
+
+   `finalize` never infers the target from `HEAD`, a tracking ref, the candidate branch or the tip of `origin/<branch>`: you must pass both the prepared `TAG` and the explicit full `COMMIT` SHA. `--prepared` optionally verifies that the recorded candidate matches a specific commit SHA, without substituting for a missing preparation record.
+
+   Before tagging, `finalize` validates the origin destination, checks that the preparation record matches the policy, branch, repository, origin digest and signing requirement (refusing if preparation required `sign` and the current policy disabled it), verifies that the prepared candidate commit and tree exist locally, checks via `ls-remote` that local and remote canonical release tags agree and that no conflicting local or remote tag exists, rejects a superseded version or stale release state (where another release landed after preparation), fetches the configured branch from the validated origin when its tip is missing locally (without writing `FETCH_HEAD` or moving tracking refs) so stale local tracking refs cannot mislead it, confirms that `COMMIT` is an ancestor of `origin`'s configured branch (even if later unrelated commits have landed on top of it) and contains both the reviewed branch tip and the previous release tag, and verifies that `COMMIT`'s complete Git tree equals the prepared candidate's tree. `--dry-run` validates and previews without fetching, tagging or pushing.
+
+   When `sign` is enabled in either the prepared release record or the current policy, `finalize` checks signing up front and signs the annotated tag. After creating the tag locally (including after any signing delay), it rechecks origin's branch and tags before pushing. It then pushes only the explicit annotated tag object (`<tag_object>:refs/tags/<TAG>`) with `--no-verify --no-follow-tags --recurse-submodules=no` and no force flag or branch update. On success, it removes that entry from `prepared.json`.
+
+### Concurrency and recovery in two-step releases
+
+A single-ref Git tag push does not lock other tag names or the release branch. Git rejects replacing an existing different tag without force, so a same-name competitor that wins the race after the final pre-push check is not overwritten. During tagging or the post-tagging recheck before the push, a failure contains `Curtains did not push the release.` and an interruption prints `Release finalization cancelled before the push.`, each stating whether a local tag exists. If the push itself fails or is interrupted, the remote outcome may be uncertain: do not guess what landed or rerun blindly. Inspect origin's tag and peeled commit:
+
+```sh
+git ls-remote origin refs/tags/TAG 'refs/tags/TAG^{}'
+```
+
+Compare the remote tag object and peeled commit with the preserved local tag object and the intended merged `COMMIT` SHA before deciding whether to retry or clean up.
+
 ## CI commands
 
 `curtains ci` runs inside a tag-triggered workflow, after the release command pushed the tag. It reads the same policy as the release command (`--config`, `--directory`, given before or after `ci` or the subcommand), but only its tag and publication fields: `name`, `branch`, `version_parts`, `initial_version`, `tag_prefix`, `repository`, `workflow`, `draft` and `changelog`. Other keys are ignored here, so a workflow pinned to an older `curtains` still reads a policy that gained release-only keys. In GitHub Actions, the [action](migration.md#replacing-a-ci-release-helper) installs `curtains`.
