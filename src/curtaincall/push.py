@@ -95,11 +95,9 @@ def _remote(
     return _Remote(tip, tagged in refs)
 
 
-def _require_object(
-    root: Path, origin: str, config: ReleaseConfig, tip: str, environment: Mapping[str, str]
+def fetch_branch(
+    root: Path, origin: str, config: ReleaseConfig, environment: Mapping[str, str]
 ) -> None:
-    if resolve_revision(root, f"{tip}^{{commit}}", environment) is not None:
-        return
     git_command(
         root,
         (
@@ -114,6 +112,14 @@ def _require_object(
         ),
         environment,
     )
+
+
+def _require_object(
+    root: Path, origin: str, config: ReleaseConfig, tip: str, environment: Mapping[str, str]
+) -> None:
+    if resolve_revision(root, f"{tip}^{{commit}}", environment) is not None:
+        return
+    fetch_branch(root, origin, config, environment)
     if resolve_revision(root, f"{tip}^{{commit}}", environment) is None:
         raise ReleaseError(f"Origin's {config.branch} moved again while fetching {short_id(tip)}.")
 
@@ -272,6 +278,37 @@ def push_release(  # noqa: PLR0913
             continue
         return None if commit == release.commit else commit
     raise AssertionError("unreachable")
+
+
+def push_tag(
+    root: Path,
+    origin: str,
+    release: Release,
+    environment: Mapping[str, str],
+) -> None:
+    ref = tag_ref(release.tag)
+    try:
+        git_command(
+            root,
+            (
+                "push",
+                "--no-verify",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+                "--",
+                origin,
+                f"{release.tag_object}:{ref}",
+            ),
+            environment,
+            capture=False,
+        )
+    except (ReleaseError, KeyboardInterrupt) as error:
+        raise ReleaseError(
+            f"{error}\nPublication failed; local tag {release.tag} is preserved. "
+            "The remote outcome may be uncertain: inspect origin's tag "
+            f"{release.tag} (including its peeled commit) and compare with "
+            f"{release.tag_object} (commit {release.commit}) before taking further action."
+        ) from error
 
 
 def fast_forward(

@@ -26,10 +26,10 @@ from curtaincall.models import (
 from curtaincall.process import run_command
 from curtaincall.push import branch_action
 from curtaincall.release import (
-    _report,
     _require_tools,
     _state_changes,
     release,
+    report_published,
 )
 from curtaincall.stages import prepare
 from tests.helpers import NEW_CHANGELOG, commit_changelog, executable
@@ -1576,7 +1576,7 @@ def test_report_encodes_links_and_explains_async_draft(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     policy = replace(config, repository="owner/project", workflow="release.yml", draft=True)
-    _report(policy, "release/0.1.0", "1234")
+    report_published(policy, "release/0.1.0", "1234")
     assert capsys.readouterr().out.splitlines() == [
         "Pushed release/0.1.0 at 1234.",
         "Version tag pushed.",

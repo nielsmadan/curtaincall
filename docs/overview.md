@@ -2,6 +2,7 @@
 
 - Writing a release policy: [configuration](configuration.md).
 - Running a release or investigating a failure: [release](release.md).
+- Releasing on a protected branch (prepare, PR merge, finalize tag): [release](release.md#protected-branches-two-step-releases).
 - Replacing a consumer's wrapper: [migration](migration.md).
 - Using `curtains ci` in a tag-triggered workflow: [release](release.md#ci-commands) and [migration](migration.md#replacing-a-ci-release-helper).
 - Skipping preflight checks a pre-push hook already ran: [release](release.md#skipping-checks-that-already-passed).

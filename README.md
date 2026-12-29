@@ -11,7 +11,7 @@ It's an internal tool. I built it to replace the one-off release scripts I had i
 - **Writes the changelog.** Point `changelog` at a file and each release adds an entry built from its Conventional Commits, committed with the first stage ([details](docs/release.md#changelog)).
 - **Doesn't repeat checks.** Wrap your pre-push checks in `curtains run --` and the release skips any preflight command that already passed for the same tree in the last 4 hours ([how it works](docs/release.md#skipping-checks-that-already-passed)).
 - **Fails closed.** It refuses to start without a clean worktree on the release branch, or when local and remote release tags disagree. `--dry-run` is strictly read-only, and nothing reaches the remote unless every step succeeds.
-- **Publishes atomically.** It pushes the branch and the annotated (optionally signed) tag together, or not at all.
+- **Publishes atomically (or in two steps for protected branches).** By default it pushes the branch and the annotated (optionally signed) tag together, or not at all. When the release branch requires pull requests, `curtains prepare` builds the release on a candidate branch and `curtains finalize TAG COMMIT` pushes only the annotated tag on the exact merged commit after verifying its tree ([details](docs/release.md#protected-branches-two-step-releases)).
 - **Hands off to CI.** `curtains ci` validates the pushed tag, prints the release notes from the changelog, and creates or completes the GitHub release with assets. Re-running a failed workflow is safe.
 
 ## Who it's for

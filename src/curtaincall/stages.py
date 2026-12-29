@@ -66,13 +66,14 @@ def _commit_integrity(
 class _StageRun:
     root: Path
     config: ReleaseConfig
+    branch: str
     stage: Stage
     substitutions: Substitutions
     revision: str
     environment: Mapping[str, str]
 
     def require_position(self, head: str) -> None:
-        _require_position(self.root, self.config.branch, head, self.environment)
+        _require_position(self.root, self.branch, head, self.environment)
 
 
 def _run_checked(run: _StageRun, step: Callable[[], None]) -> None:
@@ -119,20 +120,23 @@ def _command_step(run: _StageRun, command: Command) -> Callable[[], None]:
     return partial(_run_stage_commands, run.root, (command,), run.substitutions, run.environment)
 
 
-def prepare(
+def prepare(  # noqa: PLR0913
     root: Path,
     config: ReleaseConfig,
     version: Version,
     python: str,
     environment: Mapping[str, str],
     *,
+    branch: str | None = None,
     first_stage_edit: Callable[[], None] | None = None,
 ) -> None:
+    target_branch = config.branch if branch is None else branch
     for index, stage in enumerate(config.stages):
         revision = head_commit(root, environment)
         run = _StageRun(
             root,
             config,
+            target_branch,
             stage,
             template_values(config, version=version, revision=revision, python=python),
             revision,
