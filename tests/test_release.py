@@ -1571,7 +1571,7 @@ def test_no_automatic_bump_can_be_overridden_interactively(
     assert git(repository, git_environment, "tag", "--list").splitlines() == ["v0.1.0", "v0.2.0"]
 
 
-def test_report_encodes_links_and_explains_async_draft(
+def test_report_encodes_links_and_keeps_default_message_plain(
     config: ReleaseConfig,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -1581,8 +1581,39 @@ def test_report_encodes_links_and_explains_async_draft(
         "Pushed release/0.1.0 at 1234.",
         "Version tag pushed.",
         "Tag: https://github.com/owner/project/releases/tag/release%2F0.1.0",
-        "Publication runs asynchronously: https://github.com/owner/project/actions/workflows/release.yml?query=branch%3Arelease%2F0.1.0",
+        "Watch the workflow for release/0.1.0: https://github.com/owner/project/actions/workflows/release.yml?query=branch%3Arelease%2F0.1.0",
         "Review and publish the draft when the workflow finishes: https://github.com/owner/project/releases",
+    ]
+
+
+def test_report_labels_custom_message_as_workflow_expectation(
+    config: ReleaseConfig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    policy = replace(
+        config,
+        repository="owner/project",
+        workflow="release.yml",
+        success_message="the example crate on crates.io and a GitHub release",
+    )
+    report_published(policy, "v0.1.0", "1234")
+    assert capsys.readouterr().out.splitlines() == [
+        "Pushed v0.1.0 at 1234.",
+        "Expected from the release workflow: the example crate on crates.io and a GitHub release",
+        "Tag: https://github.com/owner/project/releases/tag/v0.1.0",
+        "Watch the workflow for v0.1.0: https://github.com/owner/project/actions/workflows/release.yml?query=branch%3Av0.1.0",
+    ]
+
+
+def test_report_prints_custom_message_without_implying_a_workflow(
+    config: ReleaseConfig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    policy = replace(config, success_message="Version tag for Swift Package Manager consumers")
+    report_published(policy, "v0.1.0", "1234")
+    assert capsys.readouterr().out.splitlines() == [
+        "Pushed v0.1.0 at 1234.",
+        "Version tag for Swift Package Manager consumers",
     ]
 
 

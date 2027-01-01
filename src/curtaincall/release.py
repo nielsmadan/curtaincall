@@ -11,6 +11,7 @@ from typing import Final
 from urllib.parse import quote, urlencode
 
 from curtaincall.changelog import Changelog
+from curtaincall.config import DEFAULT_SUCCESS_MESSAGE
 from curtaincall.errors import (
     NothingToRelease,
     ReleaseCancelled,
@@ -426,14 +427,18 @@ def report_published(
     print(f"Pushed {tag} at {head}.")
     if merge is not None:
         print(f"Origin's {config.branch} moved during the release; pushed the merge {merge}.")
-    print(config.success_message)
+    # The default message describes the push itself, so only custom text becomes a workflow expectation.
+    if config.workflow is not None and config.success_message != DEFAULT_SUCCESS_MESSAGE:
+        print(f"Expected from the release workflow: {config.success_message}")
+    else:
+        print(config.success_message)
     if config.repository is not None:
         base = github_url(config.repository)
         print(f"Tag: {base}/releases/tag/{quote(tag, safe='')}")
         if config.workflow is not None:
             query = urlencode({"query": "branch:" + tag})
             workflow = quote(config.workflow, safe="")
-            print(f"Publication runs asynchronously: {base}/actions/workflows/{workflow}?{query}")
+            print(f"Watch the workflow for {tag}: {base}/actions/workflows/{workflow}?{query}")
         if config.draft:
             print(f"Review and publish the draft when the workflow finishes: {base}/releases")
 

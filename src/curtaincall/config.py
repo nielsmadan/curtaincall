@@ -102,6 +102,7 @@ PIN_NAME: Final = re.compile(r"[a-z0-9][a-z0-9_-]*")
 DIGEST: Final = re.compile(r"sha256:[0-9a-f]{64}")
 COMMIT: Final = re.compile(r"[0-9a-f]{40}")
 TEMPLATE_FIELDS: Final = ("version", "revision", "python", "tag", "tag_prefix")
+DEFAULT_SUCCESS_MESSAGE: Final = "Version tag pushed."
 PIN_TEMPLATE_FIELDS: Final = ("version",)
 PIN_COMMAND_FIELDS: Final = ("version", "tag")
 
@@ -325,7 +326,7 @@ def load_config(path: Path) -> ReleaseConfig:
             tag.changelog,
         ),
         success_message=_string(
-            obj.get("success_message", "Version tag pushed."), "policy.success_message"
+            obj.get("success_message", DEFAULT_SUCCESS_MESSAGE), "policy.success_message"
         ),
         repository=tag.repository,
         workflow=tag.workflow,
