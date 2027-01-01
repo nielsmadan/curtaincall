@@ -1586,6 +1586,20 @@ def test_report_encodes_links_and_explains_async_draft(
     ]
 
 
+def test_report_draft_without_workflow_omits_workflow_guidance(
+    config: ReleaseConfig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    policy = replace(config, repository="owner/project", draft=True)
+    report_published(policy, "release/0.1.0", "1234")
+    assert capsys.readouterr().out.splitlines() == [
+        "Pushed release/0.1.0 at 1234.",
+        "Version tag pushed.",
+        "Tag: https://github.com/owner/project/releases/tag/release%2F0.1.0",
+        "Review and publish the draft when it is ready: https://github.com/owner/project/releases",
+    ]
+
+
 def test_hook_cannot_hide_undeclared_gitlink_change(
     repository: Path, config: ReleaseConfig, git_environment: dict[str, str]
 ) -> None:
