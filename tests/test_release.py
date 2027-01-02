@@ -1586,6 +1586,18 @@ def test_report_encodes_links_and_keeps_default_message_plain(
     ]
 
 
+def test_report_links_to_draft_without_waiting_for_a_workflow(
+    config: ReleaseConfig,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    policy = replace(config, repository="owner/project", draft=True)
+    report_published(policy, "v0.1.0", "1234")
+    assert (
+        "Review and publish the draft when it is ready: https://github.com/owner/project/releases"
+        in capsys.readouterr().out.splitlines()
+    )
+
+
 def test_report_labels_custom_message_as_workflow_expectation(
     config: ReleaseConfig,
     capsys: pytest.CaptureFixture[str],
