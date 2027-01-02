@@ -440,7 +440,8 @@ def report_published(
             workflow = quote(config.workflow, safe="")
             print(f"Watch the workflow for {tag}: {base}/actions/workflows/{workflow}?{query}")
         if config.draft:
-            print(f"Review and publish the draft when the workflow finishes: {base}/releases")
+            when = "the workflow finishes" if config.workflow is not None else "it is ready"
+            print(f"Review and publish the draft when {when}: {base}/releases")
 
 
 def _suggestion(root: Path, config: ReleaseConfig, environment: Mapping[str, str]) -> str | None:
